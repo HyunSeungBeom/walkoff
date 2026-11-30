@@ -25,6 +25,6 @@ name = "MAIL"
 allowed_sender_addresses = ["alerts@walkoff.kr"]
 
 # 로그(Workers Logs): 바퀴마다 결과 한 줄과 못 보낸 메일 줄. 사람 정보는 없고 메일 주소는 가린다(src/mail.js hideMail).
-# 무료는 하루 20만 줄·3일 보관이고 하루 600줄쯤 쓴다. 2026-12-01부터 Cloudflare Observability 요금으로 바뀌어 그 전에 서버와 같이 다시 본다
+# 하루 600줄쯤 쓴다. 무료는 2026-12-01부터 서버(walkoff-api)와 합쳐 하루 0.5GB·7일 보관이고(그 전에는 하루 20만 줄·3일), 넘으면 그날은 안 남고 돈은 들지 않는다(11-30 F가 다시 봄)
 [observability]
 enabled = true

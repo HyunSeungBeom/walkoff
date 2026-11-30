@@ -237,7 +237,9 @@ test.describe('개인정보 처리방침(2026-11-18)', () => {
     expect([...new Set(calls)].sort()).toEqual(['index.js error e', 'index.js log score_mismatch']);
     expect(fs.readFileSync(path.join(ROOT, 'worker', 'wrangler.toml'), 'utf8')).toContain('[observability]\nenabled = true\nredact_query_string = true\n\n[observability.logs]\ninvocation_logs = false\n');
     const page = fs.readFileSync(path.join(ROOT, 'privacy.html'), 'utf8');
-    expect(page).toContain('<td data-label="정보">서버 로그(서버 오류, 점수가 다르게 온 판)</td><td data-label="두는 기간">3일</td>');
+    // 2026-12-01부터 Cloudflare 무료 플랜이 로그를 3일이 아니라 7일 둔다(더 짧게 고를 수 없다, 11-30 사용자 '처리방침을 7일로')
+    expect(page).toContain('<td data-label="정보">서버 로그(서버 오류, 점수가 다르게 온 판)</td><td data-label="두는 기간">7일(2026-12-01부터, 그 전에는 3일)</td>');
+    expect(page).not.toMatch(/로그는 3일 뒤/);
     expect(page).toContain('서버 로그(Cloudflare Workers Logs)에는 두 가지만 남깁니다.');
   });
 });
