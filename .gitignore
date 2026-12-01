@@ -5,3 +5,8 @@ test-results/
 playwright-report/
 .wrangler/
 .dev.vars
+
+# 토스 미니앱 빌드 결과(scripts/toss.js, ait build)
+toss/dist/
+toss/dist-fake*/
+toss/*.ait

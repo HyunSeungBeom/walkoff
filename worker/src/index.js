@@ -3,7 +3,8 @@
 // 로그인 표는 쿠키가 아니라 Authorization 머리글로 받는다(게임과 서버 주소가 달라서 쿠키는 브라우저가 막는다).
 // 끝내기 상황은 랭킹 없이 코인만 준다(2026-11-04, scenario.js: 서버가 같은 시드로 판을 다시 돌려 확인한다)
 import { kstDay, weekStart, addDays, validateSubmission, validateProfile, rankSummary, styleAt } from './rules.js';
-import { allowedReturn, authorizeUrl, kakaoUserId, accountKey, newSession, newState, verify, sessionPlayer, SITES } from './auth.js';
+import { allowedReturn, authorizeUrl, kakaoUserId, accountKey, tossAccountKey, newSession, newState, verify, sessionPlayer, SITES } from './auth.js';
+import { exchangeTossCode } from './toss.js';
 import { itemById, coinsFor, COIN_GAP_MS, ownedOf, lookOf, saleOn } from './shop.js';
 import { validateEvent, recordEvent } from './stats.js';
 import { issueSeed, findSeed, useSeed, dropOldSeeds } from './seeds.js';
@@ -35,7 +36,8 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), { status
 // 선물 받는 사람 찾기(/players, 2026-11-10)와 시드 표(/seeds, 2026-11-18 서명한 표)는 로그인한 사람만 쓰고 계정마다 센다(key).
 // Cloudflare 위치마다 따로 세서, 무료 플랜에서 한국 요청이 미국 두 곳(LAX·SJC)으로 나뉘면 실제로는 정한 수의 두 배쯤에서 걸린다(2026-11-18 실서버 129번 중 127번째부터 429).
 // 대결 상대 고르기(/rival, 2026-11-23)는 로그인 없이 받아 IP마다 센다
-const LIMITERS = { '/events': 'EVENTS_LIMIT', '/rankings': 'RANKINGS_LIMIT', '/players': 'PLAYERS_LIMIT', '/seeds': 'SEEDS_LIMIT', '/rival': 'RIVAL_LIMIT' };
+// 토스 로그인(/auth/toss, 2026-12-01)은 부를 때마다 토스 서버에 묻고 토스가 앱마다 1분 3,000번까지 받아서, 아무 코드나 마구 보내 그 한도를 써 버리는 장난을 IP마다 막는다
+const LIMITERS = { '/events': 'EVENTS_LIMIT', '/rankings': 'RANKINGS_LIMIT', '/players': 'PLAYERS_LIMIT', '/seeds': 'SEEDS_LIMIT', '/rival': 'RIVAL_LIMIT', '/auth/toss': 'TOSS_AUTH_LIMIT' };
 async function limited(request, env, path, key = request.headers.get('cf-connecting-ip') ?? 'unknown') {
   const limiter = env[LIMITERS[path]];
   if (!limiter) return false;
@@ -145,6 +147,23 @@ async function loginCallback(url, env, now) {
   return backTo(st.r, { login: await newSession(env, playerId, now), n: st.n });
 }
 
+// 토스 미니앱 로그인(2026-12-01, toss.js): 일회용 코드를 익명 식별값으로 바꿔 계정을 찾거나 만들고 카카오와 같은 로그인 표를 준다.
+// 돌아갈 주소 없이 JSON으로 답한다(토스판은 토스 밖 화면으로 나가지 않는다). pid는 이 기기가 쓰던 ID로, 카카오처럼 로그인 전 기록을 잇는다
+async function tossLogin(request, env, now) {
+  const body = await request.json().catch(() => null);
+  const code = typeof body?.code === 'string' && body.code.length <= 512 ? body.code : '';
+  const pid = typeof body?.pid === 'string' && /^[a-z0-9-]{8,40}$/.test(body.pid) ? body.pid : '';
+  if (!code) return json({ ok: false, error: 'bad_request' }, 400);
+  let anonKey;
+  try { anonKey = await exchangeTossCode(env, code); } catch (e) {
+    console.error(e);
+    return json({ ok: false, error: 'toss' }, 502);
+  }
+  if (!anonKey) return json({ ok: false, error: 'toss_code' }, 401);
+  const playerId = await findOrCreateAccount(env.DB, await tossAccountKey(env.ID_SALT, anonKey), pid);
+  return json({ ok: true, login: await newSession(env, playerId, now), playerId });
+}
+
 // 로그인 표의 계정. 기록을 지운 계정의 표는 받지 않는다. 번호가 없으면(마이그레이션 0010 뒤 옛 서버가 만든 계정) 이때 준다.
 // hidden_at은 랭킹에서 숨긴 계정(2026-11-19 공개 화면 지키기, scripts/mod.mjs)이다. 점수와 선물을 받지 않는다
 const ACCOUNT_COLS = 'player_id, nick, team, coins, owned, equipped, titles, counts, tag, games, hidden_at, missions';
@@ -187,6 +206,7 @@ export default {
       }
       if (url.pathname === '/auth/kakao/start' && method === 'GET') return await loginStart(url, env, now);
       if (url.pathname === '/auth/kakao/callback' && method === 'GET') return await loginCallback(url, env, now);
+      if (url.pathname === '/auth/toss' && method === 'POST') return (await limited(request, env, '/auth/toss')) ? tooMany() : await tossLogin(request, env, now);
       // 이용 통계(stats.js). 게임은 sendBeacon으로 보내서 본문이 text/plain으로 온다. 로그인은 보지 않는다
       if (url.pathname === '/events' && method === 'POST') {
         if (await limited(request, env, '/events')) return tooMany();

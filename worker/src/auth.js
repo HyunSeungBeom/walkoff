@@ -29,6 +29,11 @@ export async function accountKey(salt, kakaoId) {
   const sig = await crypto.subtle.sign('HMAC', await hmacKey(salt), enc.encode(`kakao:${kakaoId}`));
   return b64url(new Uint8Array(sig));
 }
+// 토스 익명 식별값도 같은 방법으로 바꾼 값만 쓴다(2026-12-01 토스 미니앱, toss.js). 앞글자가 달라 카카오 계정 열쇠와 겹치지 않는다
+export async function tossAccountKey(salt, anonKey) {
+  const sig = await crypto.subtle.sign('HMAC', await hmacKey(salt), enc.encode(`toss:${anonKey}`));
+  return b64url(new Uint8Array(sig));
+}
 
 const SESSION_MS = 180 * 864e5;   // 로그인은 180일 동안 유지한다
 const STATE_MS = 30 * 60e3;       // 카카오 로그인 화면에 머무를 수 있는 시간

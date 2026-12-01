@@ -42,6 +42,19 @@ name = "RIVAL_LIMIT"
 namespace_id = "1105"
 simple = { limit = 30, period = 60 }
 
+# 토스 미니앱 로그인(2026-12-01, /auth/toss, src/toss.js). 사람은 '만 14세 이상' 단추를 한 번 누르면 끝이라 IP마다 1분에 10번이면 넉넉하고,
+# 부를 때마다 토스 서버에 묻는데 토스가 앱마다 1분 3,000번까지 받아서, 아무 코드나 마구 보내 그 한도를 써 버리는 장난을 막는다
+[[ratelimits]]
+name = "TOSS_AUTH_LIMIT"
+namespace_id = "1106"
+simple = { limit = 10, period = 60 }
+
+# 토스 서버(식별값 교환)는 콘솔에서 받은 mTLS 인증서로만 받는다. 사용자가 받은 파일로 `wrangler mtls-certificate upload --cert <crt> --key <key> --name walkoff-toss`를
+# 한 뒤 나온 ID로 아래 두 줄을 켠다(인증서 파일은 레포·대화에 두지 않는다). 켜기 전에는 /auth/toss가 502로 답한다
+# [[mtls_certificates]]
+# binding = "TOSS_MTLS"
+# certificate_id = "<업로드 때 나온 ID>"
+
 # 서버 로그(Workers Logs, 2026-11-19 사용자 '오류만'): console.error·console.log로 찍은 줄만 남기고 요청마다 남는 기록(invocation logs)은 끈다.
 # 지금 찍는 줄은 서버 오류(index.js console.error)와 점수 검사에서 걸린 판(score_mismatch, 계정 번호가 든다) 둘뿐이다(tests/meta.spec.js가 본다).
 # 남은 줄에 붙는 요청 주소의 ? 뒤 값(랭킹 번호 등)은 지운다. 무료는 2026-12-01부터 Cloudflare Observability 요금으로 하루 0.5GB(상태 알림 Worker와 합쳐서)·7일 보관이다(그 전에는 하루 20만 줄·3일).

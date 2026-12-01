@@ -1,0 +1,9 @@
+{
+  "name": "walkoff-toss",
+  "private": true,
+  "type": "module",
+  "description": "토스 미니앱 빌드(2026-12-01). 웹 게임 코드를 묶어 dist/에 두고 ait로 올린다. SDK 판은 고정한다",
+  "devDependencies": {
+    "@apps-in-toss/web-framework": "3.12.0"
+  }
+}

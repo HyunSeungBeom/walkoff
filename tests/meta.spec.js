@@ -243,3 +243,16 @@ test.describe('개인정보 처리방침(2026-11-18)', () => {
     expect(page).toContain('서버 로그(Cloudflare Workers Logs)에는 두 가지만 남깁니다.');
   });
 });
+
+// 토스 미니앱(2026-12-01): 웹판 빈 다리(js/infra/toss.js)를 토스판 빌드는 toss/adapter.js(SDK)로, 시험 빌드는 toss/fake.js로 바꿔 끼운다(scripts/toss.js)
+test('토스 다리 세 판(웹·토스·시험)이 같은 이름을 같은 순서로 내보내고, 웹판만 TOSS가 false이며 SDK는 토스판만 가져온다', () => {
+  const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
+  const names = (src) => [...src.matchAll(/^export const (\w+) =/gm)].map((m) => m[1]);
+  const web = read('js', 'infra', 'toss.js'), real = read('toss', 'adapter.js'), fake = read('toss', 'fake.js');
+  expect(names(web)).toEqual(['TOSS', 'safeArea', 'onSafeArea', 'onBack', 'closeApp', 'haptic', 'shareMessage', 'anonAuthCode']);
+  expect(names(real)).toEqual(names(web));
+  expect(names(fake)).toEqual(names(web));
+  expect([web, real, fake].map((s) => /^export const TOSS = (true|false);$/m.exec(s)?.[1])).toEqual(['false', 'true', 'true']);
+  expect([web, real, fake].map((s) => s.includes("from '@apps-in-toss/web-framework'"))).toEqual([false, true, false]);
+  expect(JSON.parse(read('toss', 'package.json')).devDependencies['@apps-in-toss/web-framework']).toMatch(/^\d+\.\d+\.\d+$/);   // 판 고정
+});
