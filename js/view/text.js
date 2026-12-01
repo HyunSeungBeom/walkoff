@@ -4,6 +4,7 @@ import { REACH_M, zoneMiss, zoneOff } from '../core/pitches.js';
 import { AIM, PERFECT_MS } from '../core/judge.js';
 import { hrExtra } from '../core/flight.js';
 import { LONG_HR_M } from '../core/missions.js';
+import { SIDE_MIN } from '../core/sides.js';
 
 export const PITCH_NAMES = { fastball: '직구', slider: '슬라이더', curve: '커브', change: '체인지업', fork: '포크' };
 export const PITCH_COLORS = { fastball: '#ffffff', slider: '#7fd1ff', curve: '#c49bff', change: '#8ef0a8', fork: '#ffb86b' };
@@ -23,8 +24,8 @@ export function hasBatchim(word) {
 export const eun = (word) => word + (hasBatchim(word) ? '은' : '는');
 
 // 존에서 빠진 쪽(core zoneOff의 side)과 거리를 글로. '존 아래로 8cm'
-const SIDE_TEXT = { low: '아래', high: '위', in: '몸쪽', out: '바깥쪽' };
-export const zoneOffText = (p, bats) => { const o = zoneOff(p, bats); return { dir: SIDE_TEXT[o.side], cm: o.cm }; };
+const OFF_TEXT = { low: '아래', high: '위', in: '몸쪽', out: '바깥쪽' };
+export const zoneOffText = (p, bats) => { const o = zoneOff(p, bats); return { dir: OFF_TEXT[o.side], cm: o.cm }; };
 export const offText = (p, bats) => { const o = zoneOffText(p, bats); return `존 ${o.dir}${/[래위]$/.test(o.dir) ? '로' : '으로'} ${o.cm}cm`; };
 // 조준 타격(실험): 커서가 공에서 벗어난 쪽과 거리. aim.dx·dy는 m(오른쪽·위가 +, main.js aimFrom). '공 아래 4cm'
 const aimSide = (a) => (Math.abs(a.dy) >= Math.abs(a.dx) ? (a.dy > 0 ? '위' : '아래') : a.dx > 0 ? '오른쪽' : '왼쪽');
@@ -179,4 +180,42 @@ export function missionLine(note, loggedIn) {
   const up = list.map((m, i) => ({ m, n: state.n[i], g: gain[i] ?? 0 })).filter(({ m, n, g }) => g > 0 && m.need > 1 && n < m.need);
   if (up.length) return { text: `미션 · ${up.slice(0, 2).map(({ m, n }) => `${missionShort(m)} ${n}/${m.need}`).join(' · ')}`, win: false };
   return { text: `오늘의 미션 ${state.n.filter((n, i) => n >= list[i].need).length}/${list.length} 완료`, win: false };
+}
+
+// 이번 주 편 가르기(core/sides.js SIDE_TOPICS, 2026-11-30 사용자가 시안에서 그대로 고름): 주마다 묻는 말(q, sub는 그 아래 한 줄)과 편 a·b의 이름·색.
+// 색은 편 배지와 유니폼 상의 색(토스판은 KBO 팀 대신 내 편 색을 입는다). 이름은 랭킹 편 창 네모 배지(폰 44px)에 들어가게 1~3자
+export const SIDE_TEXT = {
+  bungeoppang: { q: '붕어빵 속은?', a: { name: '팥붕', color: '#7a2e2e' }, b: { name: '슈붕', color: '#e9c46a' } },
+  cake: { q: '크리스마스 케이크는?', a: { name: '생크림', color: '#f3ede4' }, b: { name: '초코', color: '#5b3a29' } },
+  sunrise: { q: '새해 첫 아침은?', a: { name: '해돋이', color: '#f2862e' }, b: { name: '이불', color: '#5b6fd6' } },
+  jjajang: { q: '중국집에서 하나만', a: { name: '짜장', color: '#3b2a20' }, b: { name: '짬뽕', color: '#d6392b' } },
+  tangsuyuk: { q: '탕수육 소스는?', a: { name: '부먹', color: '#e0782a' }, b: { name: '찍먹', color: '#9c6b30' } },
+  pet: { q: '같이 살고 싶은 쪽은?', a: { name: '강아지', color: '#c8894b' }, b: { name: '고양이', color: '#5e6673' } },
+  snack: { q: '겨울 간식은?', a: { name: '고구마', color: '#8e3a5f' }, b: { name: '감자', color: '#d8b36a' } },
+  seollal: { q: '설날 아침상은?', a: { name: '떡국', color: '#ece6da' }, b: { name: '만둣국', color: '#b98f5a' } },
+  fruit: { q: '겨울 과일은?', a: { name: '귤', color: '#f39c22' }, b: { name: '딸기', color: '#e0384f' } },
+  travel: { q: '여행 갈 때 나는?', a: { name: '계획파', color: '#2f5aa8' }, b: { name: '즉흥파', color: '#ee5d5d' } },
+  mintchoco: { q: '민트초코는?', a: { name: '민초', color: '#6fcfb4' }, b: { name: '반민초', color: '#4a3426' } },
+  chronotype: { q: '나는?', a: { name: '아침형', color: '#f5c443' }, b: { name: '저녁형', color: '#2c3170' } },
+  egg: { q: '계란프라이는?', a: { name: '반숙', color: '#f6b021' }, b: { name: '완숙', color: '#f4efe2' } },
+  vacation: { q: '휴가는?', a: { name: '산', color: '#3e7c3a' }, b: { name: '바다', color: '#2a6faf' } },
+  batter: { q: '타자라면?', sub: '홈런 한 방 vs 안타 다섯 개', a: { name: '한방', color: '#e04b3c' }, b: { name: '꾸준', color: '#3a8fd8' } },
+  watch: { q: '야구는 어디서?', a: { name: '직관', color: '#1f8a4c' }, b: { name: '집관', color: '#8a4fb0' } },
+};
+// 편 색 위에 쓰는 글자 색: 밝은 색(슈붕·생크림·떡국·완숙 등)에는 짙은 글자, 나머지는 흰 글자(시안과 같은 밝기 기준)
+export function sideInk(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return 0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255) > 150 ? '#1d2330' : '#ffffff';
+}
+// 끝 화면 편 줄(편을 고른 뒤, 내 편 배지 뒤에 이어 쓴다). s는 서버 답의 편 점수({ a, b: { avg, players }, lead, mine }, core sideSummary).
+// 두 편 모두 SIDE_MIN명 이상이면 평균 차이(평균이 같으면 사람 수), 아니면 모으는 중인 편
+export function sideLine(s) {
+  const mine = s[s.mine], other = s[s.mine === 'a' ? 'b' : 'a'];
+  if (mine.players < SIDE_MIN && other.players < SIDE_MIN) return '두 편 모두 사람 모으는 중이에요';
+  if (mine.players < SIDE_MIN) return `우리 편 사람 모으는 중 · ${mine.players}명`;
+  if (other.players < SIDE_MIN) return `상대 편 사람 모으는 중 · ${other.players}명`;
+  if (!s.lead) return '두 편 평균과 사람 수가 같아요';
+  if (mine.avg === other.avg) return s.lead === s.mine ? '평균은 같고 우리 편 사람이 더 많아요' : '평균은 같고 상대 편 사람이 더 많아요';
+  const gap = Math.abs(mine.avg - other.avg).toLocaleString();
+  return s.lead === s.mine ? `우리 편이 평균 ${gap}점 앞서요` : `평균 ${gap}점만 따라잡으면 돼요`;
 }

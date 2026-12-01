@@ -15,6 +15,8 @@ import { CHAMP_FROM } from '../../js/core/catalog.js';
 import { giveTag, parseFind, findPlayers, sendGift, giftsLeft, inboxOf, markSeen } from './gifts.js';
 import { missionsIn, grantMissions } from './missions.js';
 import { RIVAL_FROM, parseRivalQuery, findRival } from './rival.js';
+import { SIDES_FROM, sideSummary } from '../../js/core/sides.js';
+import { sidesOpen, readPicks, checkPick, savePick, removeFromPicks } from './sides.js';
 
 const HEADERS = {
   'content-type': 'application/json; charset=utf-8',
@@ -68,16 +70,23 @@ async function allTimeBest(db, playerId) {
 // 지난주 1등 팀(점수·인원이 같으면 여럿, champs)에서 친 사람이 이번 주에도 그 팀으로 쳤으면 목록의 그 줄에 champ(이름 옆 1등 팀 표시, 2026-11-23 팀 대항전).
 // 이미 읽은 지난주 요약으로 정해서 더 읽는 줄도, 따로 남기는 값도 없다. 처리방침에 적은 날 + 7일인 CHAMP_FROM(한국 날짜)부터, 그날이 든 주부터의 목록에 준다
 // (12-01 화요일부터 11-30 주 목록에 11-23 주 1등 팀 표시. 그 앞 주는 나중에 물어도 없다)
+// 편 가르기(2026-11-30, sides.js)가 열린 주(SIDES_FROM부터)는 그 주 고른 편(한 줄)을 더 읽어 sides(편마다 평균·사람 수, 앞선 편, 내 편)를 주고, 목록 줄마다
+// 고른 편(side, /rankings만), 지난주에도 열렸으면 lastWeek.sides(편마다 평균·사람 수와 이긴 편 winner, 없으면 null)를 준다
 async function rankings(db, week, playerId, now, { looks = false, lastWeek = true } = {}) {
-  const [list, lastList, allTime] = await Promise.all([readBoard(db, week, now), lastWeek ? readBoard(db, addDays(week, -7), now) : null, playerId ? allTimeBest(db, playerId) : null]);
+  const prev = addDays(week, -7), sidesOn = sidesOpen(week, now), lastSidesOn = lastWeek && sidesOpen(prev, now);
+  const [list, lastList, allTime, picks, lastPicks] = await Promise.all([readBoard(db, week, now), lastWeek ? readBoard(db, prev, now) : null, playerId ? allTimeBest(db, playerId) : null,
+    sidesOn ? readPicks(db, week) : null, lastSidesOn ? readPicks(db, prev) : null]);
   const { ids, ...cur } = rankSummary(list, playerId, { withIds: looks });   // ids는 응답에 넣지 않는다
   const lookById = looks ? await looksOf(db, ids) : null, last = lastList && rankSummary(lastList, null);
   const champs = last && kstDay(now) >= CHAMP_FROM && week >= weekStart(CHAMP_FROM) ? last.teams.filter((t) => t.rank === 1).map((t) => t.team) : null;
   const champOf = champs?.length ? new Map(lastList.filter((p) => champs.includes(p.team)).map((p) => [p.id, p.team])) : null;
+  const sideOf = (i) => (picks ? { side: picks.get(ids[i]) ?? null } : {});
+  const lastSides = lastPicks ? (({ lead, mine, ...rest }) => ({ ...rest, winner: lead }))(sideSummary(lastList, lastPicks)) : null;
   return {
     week, nextWeek: addDays(week, 7), ...cur, ...(playerId ? { allTime } : {}),   // allTime: 그 사람이 이번 주에 친 판이 없어도(me가 null) 준다
-    players: cur.players.map((p, i) => (lookById ? { ...withTotal(p), look: lookById.get(ids[i])?.look ?? null, title: lookById.get(ids[i])?.title ?? null, tag: lookById.get(ids[i])?.tag ?? null, champ: champOf?.get(ids[i]) === p.team } : withTotal(p))), me: withTotal(cur.me),
-    ...(last ? { lastWeek: { player: withTotal(last.players[0]), team: last.teams[0] ?? null, ...(champs ? { champs } : {}) } } : {}),
+    players: cur.players.map((p, i) => (lookById ? { ...withTotal(p), look: lookById.get(ids[i])?.look ?? null, title: lookById.get(ids[i])?.title ?? null, tag: lookById.get(ids[i])?.tag ?? null, champ: champOf?.get(ids[i]) === p.team, ...sideOf(i) } : withTotal(p))), me: withTotal(cur.me),
+    ...(picks ? { sides: sideSummary(list, picks, playerId) } : {}),
+    ...(last ? { lastWeek: { player: withTotal(last.players[0]), team: last.teams[0] ?? null, ...(champs ? { champs } : {}), ...(lastSides ? { sides: lastSides } : {}) } } : {}),
   };
 }
 
@@ -187,7 +196,7 @@ export default {
         return new Response(null, { status: 204, headers: HEADERS });
       }
 
-      const acct = ['/seeds', '/scores', '/scenario', '/me', '/shop/buy', '/shop/equip', '/title', '/players', '/shop/gift', '/gifts/seen'].includes(url.pathname) ? await account(request, env, now) : null;
+      const acct = ['/seeds', '/scores', '/sides', '/scenario', '/me', '/shop/buy', '/shop/equip', '/title', '/players', '/shop/gift', '/gifts/seen'].includes(url.pathname) ? await account(request, env, now) : null;
       // 10구 도전 한 판의 시드와 일회용 표(seeds.js), 그 표로 상대할 이번 주 투수 유형(style). 게임은 기다리지 않고 시작하려고 다음 판 표를 미리 받아 둔다
       if (url.pathname === '/seeds' && method === 'POST') {
         if (!acct) return json({ ok: false, error: 'login_required' }, 401);
@@ -222,7 +231,22 @@ export default {
         const [r, after] = await Promise.all([rankings(env.DB, s.week, s.playerId, now, { lastWeek: false }), accountById(env.DB, s.playerId)]);
         // missions: 그날 진행(day·n·paid)과 이 판으로 채운 미션 차례(done)·받은 미션 코인(earned, 셋 다 채운 보너스 bonus 포함). 세지 않은 판은 그날 진행만
         const missions = mission ? { ...mission.state, done: mission.done, earned: mission.coins, bonus: mission.bonus } : { ...missionsIn(after.missions, kstDay(now)), done: [], earned: 0, bonus: 0 };
-        return json({ ok: true, accepted: res.meta.changes > 0, week: s.week, me: r.me, myTeam: r.myTeam, near: r.near, count: r.count, allTime: r.allTime, coins: after.coins, earned, newTitles: got.added, titles: got.titles, counts: got.counts, missions });
+        // sides: 편 가르기가 열린 주면 그 주 편 점수와 내 편(mine이 null이면 게임이 끝 화면에서 고르게 한다, 2026-11-30)
+        return json({ ok: true, accepted: res.meta.changes > 0, week: s.week, me: r.me, myTeam: r.myTeam, near: r.near, count: r.count, allTime: r.allTime, coins: after.coins, earned, newTitles: got.added, titles: got.titles, counts: got.counts, missions,
+          ...(r.sides ? { sides: r.sides } : {}) });
+      }
+      // 이번 주 편 가르기 고르기(sides.js): { week, side }. 한 주에 한 번만 고르고 바꿀 수 없다. 처리방침에 알린 날 + 7일(SIDES_FROM) 전에는 받지 않는다.
+      // 답은 고른 편과 그 주 편 점수(sides). 이미 골랐으면 400 already_picked와 그때 고른 편(다른 기기에서 고른 것을 게임이 맞춘다)
+      if (url.pathname === '/sides' && method === 'POST') {
+        if (!acct) return json({ ok: false, error: 'login_required' }, 401);
+        if (!sidesOpen(weekStart(kstDay(now)), now)) return json({ ok: false, error: 'not_yet', from: SIDES_FROM }, 403);
+        if (acct.hidden_at != null) return json({ ok: false, error: 'hidden' }, 400);   // 숨긴 계정은 점수처럼 편도 받지 않는다(어차피 편 점수에서 빠진다)
+        const checked = checkPick(await request.json().catch(() => null), now);
+        if (!checked.ok) return json({ ok: false, error: checked.error }, 400);
+        const { week, side } = checked.value, saved = await savePick(env.DB, week, acct.player_id, side, now);
+        const [list, picks] = await Promise.all([readBoard(env.DB, week, now), readPicks(env.DB, week)]);
+        const sides = sideSummary(list, picks, acct.player_id);
+        return saved ? json({ ok: true, week, side, sides }) : json({ ok: false, error: 'already_picked', week, side: sides.mine, sides }, 400);
       }
       // 끝내기 상황 한 판의 코인(scenario.js). 표는 10구 도전과 같은 /seeds 표이고, 서버가 그 시드로 판을 다시 돌려 끝·점수를 낸다.
       // 표를 먼저 쓴 것으로 적고 적은 요청만 코인을 준다(같은 표로 동시에 와도 한 번). 랭킹에는 올리지 않는다
@@ -241,9 +265,11 @@ export default {
       if (url.pathname === '/me') {
         if (!acct) return json({ ok: false, error: 'login_required' }, 401);
         if (method === 'GET') {   // tag·games·giftsLeft·gifts는 선물하기(2026-11-10): 내 번호, 랭킹 판 수, 오늘 더 보낼 수 있는 수, 안 본 받은 선물. missions는 오늘(한국 시간) 미션 진행
-          const [left, gifts] = await Promise.all([giftsLeft(env.DB, acct.player_id, now), inboxOf(env.DB, acct.player_id)]);
+          // side: 편 가르기가 열린 주면 이번 주에 고른 편(안 골랐으면 null. 다른 기기에서 고른 편을 맞추고 토스판 유니폼 색에 쓴다, 2026-11-30)
+          const week = weekStart(kstDay(now));
+          const [left, gifts, picks] = await Promise.all([giftsLeft(env.DB, acct.player_id, now), inboxOf(env.DB, acct.player_id), sidesOpen(week, now) ? readPicks(env.DB, week) : null]);
           return json({ ok: true, playerId: acct.player_id, nick: acct.nick, team: acct.team, ...wallet(acct), titles: titlesIn(acct.titles), counts: countsIn(acct.counts), title: pickedTitle(acct.equipped, titlesIn(acct.titles)),
-            tag: acct.tag, games: acct.games, giftsLeft: left, gifts, missions: missionsIn(acct.missions, kstDay(now)) });
+            tag: acct.tag, games: acct.games, giftsLeft: left, gifts, missions: missionsIn(acct.missions, kstDay(now)), ...(picks ? { side: { week, side: picks.get(acct.player_id) ?? null } } : {}) });
         }
         if (method === 'PUT') {   // 팀·닉네임 바꾸기. 닉네임은 랭킹에 바로 보이게 지난 기록에도 고쳐 쓴다(팀은 그날 팀 그대로)
           const checked = validateProfile(await request.json().catch(() => null));
@@ -256,11 +282,12 @@ export default {
           ]);
           return json({ ok: true });
         }
-        if (method === 'DELETE') {   // 기록 지우기: 점수와 계정을 모두 지운다(주고받은 선물 기록도. 받은 사람이 가진 물건은 그대로)
+        if (method === 'DELETE') {   // 기록 지우기: 점수와 계정을 모두 지운다(주고받은 선물 기록과 고른 편도. 받은 사람이 가진 물건은 그대로)
           await env.DB.batch([
             env.DB.prepare('DELETE FROM daily_scores WHERE player_id = ?').bind(acct.player_id),
             env.DB.prepare('DELETE FROM gifts WHERE sender = ? OR receiver = ?').bind(acct.player_id, acct.player_id),
             removeFromBoards(env.DB, acct.player_id),
+            removeFromPicks(env.DB, acct.player_id),
             env.DB.prepare('DELETE FROM seed_tokens WHERE player_id = ?').bind(acct.player_id),
             env.DB.prepare('DELETE FROM accounts WHERE player_id = ?').bind(acct.player_id),
           ]);

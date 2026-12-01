@@ -141,3 +141,10 @@ CREATE TABLE IF NOT EXISTS weekly_boards (
   players TEXT NOT NULL,                         -- JSON { 사람 ID: [최고 기록, 그 기록을 낸 날의 팀, 친 날 수, 가장 최근 날, 그날 닉네임] }
   built_at INTEGER NOT NULL                      -- daily_scores로 다시 만든 시각(ms). BOARD_TTL_MS가 지나면 다시 만든다
 );
+
+-- 이번 주 편 가르기(2026-11-30, src/sides.js, 2026-12-14부터 받는다). 주마다 한 줄에 그 주 고른 편을 모은다(랭킹 한 번에 읽기 1줄).
+-- 이미 있던 DB에는 migrations/0017_sides.sql로 더했다
+CREATE TABLE IF NOT EXISTS side_picks (
+  week TEXT PRIMARY KEY,                         -- 그 주 월요일(한국 시간)
+  picks TEXT NOT NULL                            -- JSON { 사람 ID: [고른 편 'a'|'b', 고른 시각(ms)] }. 한 주에 한 번만 고르고 바꾸지 않는다
+);
