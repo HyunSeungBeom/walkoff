@@ -49,6 +49,9 @@ async function rankingOf(rows, mine = null) {
 // 오늘의 미션(2026-11-23): account.missions는 계정의 그날 진행({ day, n, paid }). 실제 서버처럼 /scores가 표의 공 순서와 보낸 타이밍(moves)을 core로 판정해
 // 그날 미션을 세고 채운 미션의 코인을 지갑에 더해 missions로 주고, /me에도 그날 진행을 준다. 그날은 day(테스트가 시계를 고정한 날) 또는 보낸 판의 날짜.
 // noMissions: 미션이 생기기 전 서버처럼 /scores·/me에 missions가 없다(요청 때 읽는다)
+// 이번 주 편 가르기(2026-11-30): week는 /scores 답의 주(없으면 2026-10-26), sides는 그 주 편 점수({ a, b: { avg, players }, lead }). sides가 있으면 실제 서버처럼
+// /scores 답에 내 편(mine, 그 주에 고른 편)을 채운 sides가 붙고 /me에 side가 붙는다. /sides는 한 주에 한 번만 받고, 지금 주(week)가 아니면 week_over.
+// account.side: 그 주에 이미 고른 편(다른 기기). sideReply: (보낸 값) => { status, body }면 그 답(오류 흉내). 요청 때 읽는다
 async function mockApi(page, opts = {}) {
   const { rankings = EMPTY_RANKING, fail = false, account = {} } = opts;
   const { ITEMS } = await import(pathToFileURL(path.join(__dirname, '..', 'worker', 'src', 'shop.js')).href);
@@ -63,6 +66,7 @@ async function mockApi(page, opts = {}) {
   const shop = { coins: account.coins ?? 0, owned: [...(account.owned ?? [])], look: { ...(account.look ?? {}) } };
   const wallet = () => ({ coins: shop.coins, owned: [...shop.owned], look: { ...shop.look } });
   const calls = [], tickets = [], heldSeeds = [], record = { allTime: account.allTime ?? null, titles: [...(account.titles ?? [])], counts: { ...(account.counts ?? {}) }, title: account.title ?? null, missions: account.missions ?? null };
+  const picks = new Map(account.side ? [[opts.week, account.side]] : []), sidesNow = () => ({ ...opts.sides, mine: picks.get(opts.week) ?? null });
   await page.route(`${API}/**`, (route) => {
     const req = route.request(), url = new URL(req.url()), auth = req.headers().authorization ?? null;
     const reply = (body, status = 200) => route.fulfill({ status, headers: CORS, contentType: 'application/json', body: JSON.stringify(body) });
@@ -73,7 +77,16 @@ async function mockApi(page, opts = {}) {
       return new Promise((done) => setTimeout(done, 300)).then(() => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>kakao</title>' }));
     }
     if (fail) return reply({ ok: false, error: 'server_error' }, 500);
-    if (['/seeds', '/me', '/scores', '/scenario', '/shop/buy', '/shop/equip', '/title', '/players', '/shop/gift', '/gifts/seen'].includes(url.pathname) && auth !== `Bearer ${SESSION}`) return reply({ ok: false, error: 'login_required' }, 401);
+    if (['/seeds', '/me', '/scores', '/sides', '/scenario', '/shop/buy', '/shop/equip', '/title', '/players', '/shop/gift', '/gifts/seen'].includes(url.pathname) && auth !== `Bearer ${SESSION}`) return reply({ ok: false, error: 'login_required' }, 401);
+    if (url.pathname === '/sides') {   // 편 고르기(worker/src/sides.js)
+      const b = JSON.parse(req.postData() || '{}'), forced = opts.sideReply?.(b);
+      if (forced) return reply(forced.body, forced.status);
+      if (!['a', 'b'].includes(b.side)) return reply({ ok: false, error: 'bad_side' }, 400);
+      if (b.week !== opts.week) return reply({ ok: false, error: 'week_over' }, 400);
+      if (picks.has(opts.week)) return reply({ ok: false, error: 'already_picked', week: opts.week, side: picks.get(opts.week), sides: sidesNow() }, 400);
+      picks.set(opts.week, b.side);
+      return reply({ ok: true, week: opts.week, side: b.side, sides: sidesNow() });
+    }
     // 대결 상대(worker/src/rival.js, 2026-11-23): rival이 함수면 (보낸 값) => 상대나 null, 또는 { status, body }(오류 답). 객체면 늘 그 상대, 없으면 상대 없음
     if (url.pathname === '/rival') {
       const r = typeof opts.rival === 'function' ? opts.rival(Object.fromEntries(url.searchParams)) : opts.rival;
@@ -104,7 +117,8 @@ async function mockApi(page, opts = {}) {
     if (url.pathname === '/me' && req.method() === 'PUT' && rejected()) return reply({ ok: false, error: 'bad_nick' }, 400);
     if (url.pathname === '/me') {
       return reply(req.method() === 'GET' ? { ok: true, playerId: ACCOUNT_ID, nick: account.nick ?? null, team: account.team ?? null, ...wallet(), titles: [...record.titles], counts: { ...record.counts }, title: record.title,
-        ...(account.tag != null ? { tag: account.tag } : {}), games: account.games ?? 0, giftsLeft: Math.max(0, GIFTS_PER_DAY - sent.length), gifts: inbox.map((g) => ({ ...g })), ...(opts.noMissions ? {} : { missions: cleanMissionState(record.missions, kstToday()) }) } : { ok: true });
+        ...(account.tag != null ? { tag: account.tag } : {}), games: account.games ?? 0, giftsLeft: Math.max(0, GIFTS_PER_DAY - sent.length), gifts: inbox.map((g) => ({ ...g })), ...(opts.noMissions ? {} : { missions: cleanMissionState(record.missions, kstToday()) }),
+        ...(opts.sides ? { side: { week: opts.week, side: picks.get(opts.week) ?? null } } : {}) } : { ok: true });
     }
     if (url.pathname === '/players') {
       const q = parseFind(url.searchParams.get('nick'));
@@ -151,7 +165,8 @@ async function mockApi(page, opts = {}) {
       const mission = ticket && results ? advanceMissions(record.missions, mday, missionGain(missionsOn(mday), gameFacts(results, seq, score))) : null;
       if (mission) { record.missions = mission.state; shop.coins += mission.coins; }
       const missions = mission ? { ...mission.state, done: mission.done, earned: mission.coins, bonus: mission.bonus } : { ...cleanMissionState(record.missions, mday), done: [], earned: 0, bonus: 0 };
-      return reply({ ok: true, accepted: !lower, week: '2026-10-26', me: { rank: 3, best, days: 1, team: 'lg' }, myTeam: 'myTeam' in opts ? opts.myTeam : { rank: 2, total: 9000, team: 'lg' }, ...(opts.near ? { near: opts.near(best) } : {}), count: 5, allTime: record.allTime, coins: shop.coins, earned, newTitles, titles: [...record.titles], counts: { ...record.counts }, ...(opts.noMissions ? {} : { missions }) });
+      return reply({ ok: true, accepted: !lower, week: opts.week ?? '2026-10-26', me: { rank: 3, best, days: 1, team: 'lg' }, myTeam: 'myTeam' in opts ? opts.myTeam : { rank: 2, total: 9000, team: 'lg' }, ...(opts.near ? { near: opts.near(best) } : {}), count: 5, allTime: record.allTime, coins: shop.coins, earned, newTitles, titles: [...record.titles], counts: { ...record.counts }, ...(opts.noMissions ? {} : { missions }),
+        ...(opts.sides ? { sides: sidesNow() } : {}) });
     }
     if (url.pathname === '/shop/buy') {
       const it = ITEMS.find((i) => i.id === JSON.parse(req.postData() || '{}').item);
@@ -6656,5 +6671,153 @@ test.describe('오늘의 미션(2026-11-23)', () => {
       expect(edge.bottom).toBeLessThanOrEqual(548);
     }
     expect(errors).toEqual([]);
+  });
+});
+
+test.describe('이번 주 편 가르기(2026-11-30)', () => {
+  // 시계는 날짜만 고정한다(그리기·타이머는 그대로 흐른다). 한국 시간 2026-12-15(화)는 편 가르기 첫 주(12-14 주, 붕어빵 속은? 팥붕 a · 슈붕 b)
+  const WEEK = '2026-12-14', AT = new Date('2026-12-15T12:00:00+09:00');
+  const SIDES = { a: { avg: 1230, players: 23 }, b: { avg: 1284, players: 19 }, lead: 'b' };
+  const PICK_LINE = '이번 주 편 고르기 · 붕어빵 속은? ›';
+  const labels = (page) => page.evaluate(() => walkoff.ui.buttons.map((b) => b.label));
+  // 첫 공(지켜본 스트라이크)으로 끝나는 10구. 로그인했으면 서버 시드 42로, 안 했으면 ?seed=42 공을 랭킹 판처럼(fixedSeed 끔) 친다
+  const endOne = async (page) => {
+    const login = await page.evaluate(() => walkoff.loggedIn());
+    if (login) await seedReady(page);
+    await page.evaluate((login) => { walkoff.startGame('challenge'); Object.assign(walkoff.game, { left: 1, extra: 99 }); if (!login) walkoff.game.fixedSeed = false; }, login);
+    await page.waitForFunction(() => walkoff.game.state === 'result' && walkoff.game.resultT > walkoff.game.revealAt + 0.4, null, { timeout: 15_000 });
+    await page.keyboard.press('Space');
+    await page.waitForFunction(() => walkoff.game.state === 'over' && walkoff.ui.buttons.some((b) => b.label === '다시 하기'));
+    if (login) await page.waitForFunction(() => ['ok', 'error', 'rejected'].includes(walkoff.game.rankInfo?.status));
+  };
+  const sideCard = (page) => page.waitForFunction(() => walkoff.game.state === 'sidePick', null, { timeout: 5000 });
+  const sideCalls = (errors) => errors.calls.filter((c) => c.path === '/sides');
+
+  test('열린 주 첫 랭킹 판: 점수를 본 뒤 고르기 카드가 한 번 뜨고, 고르면 끝 화면에 내 편 줄. 랭킹 편 탭은 앞선 편이 위, 누르면 그 편 사람', async ({ page, isMobile }) => {
+    await page.clock.setFixedTime(AT);
+    const base = await rankingOf([['슈붕0', 'lg', 9000], ['팥붕0', 'kt', 8000], ['테스트', 'lg', 7000], ['팥붕1', 'doosan', 3000]], '테스트');
+    const rankings = { ...base, week: WEEK, nextWeek: '2026-12-21', players: base.players.map((p) => ({ ...p, side: p.nick.startsWith('팥붕') ? 'a' : 'b' })), sides: { ...SIDES, mine: 'b' } };
+    const errors = await open(page, '', { login: true, api: { week: WEEK, sides: SIDES, rankings } });
+    await endOne(page);
+    expect(await page.evaluate(() => walkoff.game.state)).toBe('over');   // 점수를 먼저 보인다
+    await sideCard(page);
+    const card = await drawnTexts(page);
+    expect(card).toEqual(expect.arrayContaining(['이번 주 편 가르기 · 12/14~12/20', '붕어빵 속은?', '팥붕', '슈붕']));
+    expect(card.join(' ')).toContain('한 번 고르면 이번 주엔 못 바꿔요. 이번 주 최고 기록이 고른 편 평균에 들어가요.');   // 폭에 따라 두 줄로 꺾인다
+    expect(await labels(page)).toEqual(expect.arrayContaining(['팥붕', '슈붕', '나중에']));
+    await tap(page, '슈붕');
+    await page.waitForFunction(() => walkoff.game.state === 'over');
+    expect(sideCalls(errors).map((c) => c.body)).toEqual([{ week: WEEK, side: 'b' }]);
+    expect(await page.evaluate((w) => walkoff.mySide(w), WEEK)).toBe('b');
+    expect(await drawnTexts(page)).toEqual(expect.arrayContaining(['슈붕', '우리 편이 평균 54점 앞서요']));
+    await endOne(page);   // 고른 뒤 판은 카드 없이 줄만
+    await page.waitForTimeout(1500);
+    expect(await page.evaluate(() => walkoff.game.state)).toBe('over');
+    expect(await drawnTexts(page)).toContain('우리 편이 평균 54점 앞서요');
+    if (isMobile) {   // 낮은 폰(375×548)에서도 단추가 화면 안이다(좁으면 편 줄을 먼저 뺀다)
+      await page.setViewportSize({ width: 375, height: 548 });
+      await page.waitForFunction(() => walkoff.view.h === 548);
+      expect(await page.evaluate(() => Math.max(...walkoff.ui.buttons.map((b) => b.r.y + b.r.h)))).toBeLessThanOrEqual(548);
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
+
+    await page.evaluate(() => walkoff.openRanking('over'));
+    await page.waitForFunction(() => walkoff.game.ranking?.status === 'ok' && walkoff.ui.buttons.some((b) => b.label === '편'));
+    expect((await labels(page)).filter((l) => ['개인', '팀', '편'].includes(l))).toEqual(['개인', '팀', '편']);
+    await tap(page, '편');
+    const texts = (await drawnOps(page)).filter((o) => o.t === 'text'), lineOf = (s) => texts.filter((t) => t.y === texts.find((x) => x.s === s).y).map((t) => t.s);
+    expect([lineOf('슈붕'), lineOf('팥붕')]).toEqual([['1', '슈붕', '19명', '평균 1,284점'], ['2', '팥붕', '23명', '평균 1,230점']]);   // 앞선 편이 위
+    expect(texts.map((t) => t.s)).toEqual(expect.arrayContaining(['편을 고른 사람의 이번 주 최고 기록 평균이에요 · 누르면 그 편', '이번 주 주제 · 붕어빵 속은?', '슈붕 편이 평균 54점 앞서는 중이에요', '지난주 이긴 편 · 첫 주라 없어요']));
+    await tap(page, '편 줄 b');
+    expect(await drawnTexts(page)).toEqual(expect.arrayContaining(['슈붕 편', '평균 1,284점 · 19명 · 앞서는 중', '고른 사람의 이번 주 최고 기록이에요 · 누르면 입은 모습', '슈붕0', '테스트', '외 17명']));
+    expect(await drawnTexts(page)).not.toContain('팥붕0');
+    await tap(page, '편 사람 줄 1');
+    expect(await page.evaluate(() => walkoff.game.rankView?.nick)).toBe('슈붕0');
+    await page.waitForFunction(() => walkoff.ui.buttons.some((b) => b.label === '‹ 편으로'), null, { timeout: 3000 });   // 사람 모습의 뒤로 단추
+    await page.keyboard.press('Escape');   // 사람 모습 → 편 창 → 편 탭
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !walkoff.game.rankView && !walkoff.game.rankSide && walkoff.game.rankTab === 'sides');
+    await page.keyboard.press('ArrowLeft');   // 탭은 방향키로 하나씩
+    expect(await page.evaluate(() => walkoff.game.rankTab)).toBe('teams');
+    expect(errors).toEqual([]);
+  });
+
+  test("'나중에'(스페이스도)면 끝 화면에 '이번 주 편 고르기' 줄이 남고 그 주에는 카드가 다시 안 뜬다. 줄을 누르면 카드, 다음 주에는 다시 뜬다", async ({ page }) => {
+    await page.clock.setFixedTime(AT);
+    const api = { week: WEEK, sides: SIDES, style: 'classic' };   // 다음 주(12-21 주)는 강속구형이라 정통파 표로 첫 공 스트라이크(seed 42)
+    const errors = await open(page, '', { login: true, api });
+    await endOne(page);
+    await sideCard(page);
+    await page.keyboard.press('Space');   // 다시 하기를 누르려던 스페이스는 '나중에'(편이 골라지지 않는다)
+    await page.waitForFunction(() => walkoff.game.state === 'over');
+    expect(await labels(page)).toContain(PICK_LINE);
+    await endOne(page);
+    await page.waitForTimeout(1500);
+    expect(await page.evaluate(() => walkoff.game.state)).toBe('over');
+    await tap(page, PICK_LINE);
+    await sideCard(page);
+    await tap(page, '나중에');
+    await page.waitForFunction(() => walkoff.game.state === 'over');
+    expect(sideCalls(errors)).toEqual([]);
+    await page.clock.setFixedTime(new Date('2026-12-22T12:00:00+09:00'));   // 다음 주에 다시 열었다: 크리스마스 케이크는?
+    api.week = '2026-12-21';
+    await page.reload();   // 받아 둔 공 표는 지난주 것이라 새로 받는다
+    await page.waitForFunction(() => !!window.walkoff);
+    await endOne(page);
+    await sideCard(page);
+    expect(await drawnTexts(page)).toEqual(expect.arrayContaining(['이번 주 편 가르기 · 12/21~12/27', '크리스마스 케이크는?', '생크림', '초코']));
+    await tap(page, '생크림');
+    await page.waitForFunction(() => walkoff.game.state === 'over');
+    expect(sideCalls(errors).map((c) => c.body)).toEqual([{ week: '2026-12-21', side: 'a' }]);
+    expect(errors).toEqual([]);
+  });
+
+  test('고르기 오류: 연결이 안 되면 카드가 그대로고, 다른 기기에서 이미 골랐으면 그 편으로 맞추고, 주가 바뀌었으면 알리고 닫는다', async ({ page }) => {
+    await page.clock.setFixedTime(AT);
+    const api = { week: WEEK, sides: SIDES };
+    const errors = await open(page, '', { login: true, api });
+    await endOne(page);
+    await sideCard(page);
+    const toastText = () => page.evaluate(() => walkoff.game.toast?.text ?? null);
+    api.sideReply = () => ({ status: 500, body: { ok: false, error: 'server_error' } });
+    await tap(page, '팥붕');
+    await expect.poll(toastText).toBe('편을 고르지 못했어요. 잠시 뒤 다시 해 주세요');
+    expect(await page.evaluate(() => walkoff.game.state)).toBe('sidePick');
+    api.sideReply = () => ({ status: 400, body: { ok: false, error: 'already_picked', week: WEEK, side: 'b', sides: { ...SIDES, mine: 'b' } } });
+    await tap(page, '팥붕');
+    await page.waitForFunction(() => walkoff.game.state === 'over');
+    expect([await toastText(), await page.evaluate((w) => walkoff.mySide(w), WEEK)]).toEqual(['이번 주는 이미 슈붕 편이에요', 'b']);
+    expect(await drawnTexts(page)).toContain('우리 편이 평균 54점 앞서요');
+    api.sideReply = () => ({ status: 400, body: { ok: false, error: 'week_over' } });
+    await page.evaluate((w) => walkoff.openSidePick(w), WEEK);
+    await tap(page, '슈붕');
+    await page.waitForFunction(() => walkoff.game.state === 'over');
+    expect(await toastText()).toBe('이번 주 편 가르기는 끝났어요');
+    expect(errors).toEqual([]);
+  });
+
+  test('로그인 안 하면 끝 화면에 이번 주 주제와 로그인 안내(카드 없음). 열리기 전(12-13)에는 끝 화면·랭킹 어디에도 없다', async ({ page, browser }) => {
+    await page.clock.setFixedTime(AT);
+    const errors = await open(page);
+    await endOne(page);
+    expect(await drawnTexts(page)).toContain('이번 주는 팥붕 vs 슈붕 · 로그인하면 편에 보탤 수 있어요');
+    await page.waitForTimeout(1500);
+    expect(await page.evaluate(() => walkoff.game.state)).toBe('over');
+    expect(errors.calls.filter((c) => c.path === '/sides' || c.path === '/scores')).toEqual([]);
+    expect(errors).toEqual([]);
+
+    const early = await browser.newPage();
+    await early.clock.setFixedTime(new Date('2026-12-13T12:00:00+09:00'));   // 열리기 전날(서버도 sides를 안 준다)
+    const e2 = await open(early, '', { login: true, api: { week: '2026-12-07' } });
+    await endOne(early);
+    await early.waitForTimeout(1500);
+    expect(await early.evaluate(() => walkoff.game.state)).toBe('over');
+    expect((await drawnTexts(early)).filter((t) => /편|팥붕|슈붕/.test(t))).toEqual([]);
+    await early.evaluate(() => walkoff.openRanking('over'));
+    await early.waitForFunction(() => walkoff.game.ranking?.status === 'ok' && walkoff.ui.buttons.some((b) => b.label === '개인'));
+    await early.waitForTimeout(200);   // 불러온 뒤의 그림까지
+    expect(e2).toEqual([]);
+    expect((await labels(early)).filter((l) => ['개인', '팀', '편'].includes(l))).toEqual(['개인', '팀']);
+    await early.close();
   });
 });

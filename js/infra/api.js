@@ -33,6 +33,11 @@ export async function postScenario(body) {
   const res = await api('/scenario', { method: 'POST', body });
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
+// 이번 주 편 가르기에서 편을 고른다(서버 worker/src/sides.js, 2026-11-30): { week, side }
+export async function postSide(body) {
+  const res = await api('/sides', { method: 'POST', body });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
 
 // 모르는 사람과 대결의 상대(서버 worker/src/rival.js, 2026-11-23). 로그인 없이 묻는다(로그인 머리글을 안 붙여 미리 묻는 요청도 없다).
 // score: 내 최근 최고 점수(없으면 null), seen: 이 기기가 이미 친 공 순서의 시드(최근 것부터), playerId: 이 브라우저의 랭킹 ID(내 판을 뺀다).
