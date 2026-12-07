@@ -6,6 +6,7 @@ import { bendJoint, smooth, unit3, V } from './geom.js';
 import { blendSkeleton, fielderSkeleton, fpose, makeTrack } from './pose.js';
 import { alongRoute, distAtPhase, phaseIndex, SPRINT, standingRunner } from './route.js';
 import { HF_REACH } from './batter.js';
+import { carryBat } from './celebrate.js';
 
 // 뛰는 자세(화면 기준 좌표). 2026-11-03 사용자 '뛰는 폼이 너무 안 자연스럽다, 살짝 만화 같은 느낌을 이용해 다시'로 시안 A(자연스럽게 + 과장 조금)·B(더 만화처럼)
 // 가운데 A를 골랐다. 한 걸음을 애니메이션 키 자세로 짠다: 딛기 → 눌림(가장 낮음) → 떼기 → 날기(가장 높음).
@@ -176,7 +177,8 @@ export function runnerSkeleton(run) {
   // 신발 효과(로켓 불꽃, 번개 운동화 발밑 번개)용 걸음: 빠르기, 앞쪽, 발마다 디딘 뒤 시간(디딤은 위상의 정수 자리)과 걸음 번호
   const plantOf = (off) => { const p = run.ph + off, n = Math.floor(p); return { age: (p - n) / cad, n }; };
   const stride = { v, fwd: f, l: plantOf(0), r: plantOf(0.5) };
-  return { world: true, noBat: true, front: Math.sign(f[0]) || 1, side: 1, e: 0, shTurn, hipTurn, pelvis, chest, hips, shoulders, feet, knees, feetDir, elbows: { l: al.elbow, r: ar.elbow }, hands: { l: al.hand, r: ar.hand }, soles: { l: sole('l'), r: sole('r') }, hand: ar.hand, tip: ar.hand, yaw: 0, left, facing, head, brim: V.add(head, V.add([0, -0.04, 0], V.mul(look, 0.12 / (V.len(look) || 1)))), stride };
+  const k = { world: true, noBat: true, front: Math.sign(f[0]) || 1, side: 1, e: 0, shTurn, hipTurn, pelvis, chest, hips, shoulders, feet, knees, feetDir, elbows: { l: al.elbow, r: ar.elbow }, hands: { l: al.hand, r: ar.hand }, soles: { l: sole('l'), r: sole('r') }, hand: ar.hand, tip: ar.hand, yaw: 0, left, facing, head, brim: V.add(head, V.add([0, -0.04, 0], V.mul(look, 0.12 / (V.len(look) || 1)))), stride };
+  return run.carry ? carryBat(k) : k;   // 홈런 세리머니 '배트 메고 걷기'는 오른 어깨에 배트를 멘 채 돈다
 }
 // 슬라이딩(4자): 엉덩이를 0.28m로 낮추고 상체를 뒤로 0.9라디안 눕혀, 왼다리는 펴서 발로 베이스를 짚고 오른다리는 접어 왼무릎 밑에 넣고 두 손은 위로 든다
 function slidePose(run) {

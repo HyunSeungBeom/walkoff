@@ -4873,7 +4873,7 @@ test.describe('상점 물건 16개(2026-11-10)', () => {
       performance.now = realNow; w.paused = false;
       return { same, count: w.SHOP_ITEMS.length, names: NEW.map((id) => w.SHOP_ITEMS.find((i) => i.id === id)?.name ?? null) };
     });
-    expect(r.count).toBe(124);   // 85개에 2026-11-12 13개, 2026-11-23 26개를 더했다
+    expect(r.count).toBe(134);   // 85개에 2026-11-12 13개, 2026-11-23 26개, 2026-12-07 세리머니 10개를 더했다
     expect(r.names.every(Boolean)).toBe(true);   // 이름·모양(ITEM_LOOKS)이 모두 있다
     expect(r.same).toEqual(['sound-duck']);      // 소리만 그림이 같다
     expect(errors).toEqual([]);
@@ -4921,7 +4921,7 @@ test.describe('상점 물건 13개(2026-11-12)', () => {
       performance.now = realNow; w.paused = false;
       return { thrown, same, count: w.SHOP_ITEMS.length, names: NEW.map((id) => w.SHOP_ITEMS.find((i) => i.id === id)?.name ?? null) };
     }, NEW13);
-    expect(r.count).toBe(124);   // 2026-11-23 26개를 더했다
+    expect(r.count).toBe(134);   // 2026-11-23 26개, 2026-12-07 세리머니 10개를 더했다
     expect(r.names.every(Boolean)).toBe(true);   // 이름·모양(ITEM_LOOKS)이 모두 있다
     expect(r.thrown).toEqual([]);
     expect(r.same).toEqual(['sound-cat']);       // 소리만 그림이 같다
@@ -5022,7 +5022,7 @@ test.describe('상점 물건 26개·겨울 한정·겨울 레전드(2026-11-23)'
       performance.now = realNow; w.paused = false;
       return { thrown, same, count: w.SHOP_ITEMS.length, names: NEW.map((id) => w.SHOP_ITEMS.find((i) => i.id === id)?.name ?? null), winter: w.SHOP_ITEMS.filter((i) => i.sale === 'winter').map((i) => i.id) };
     }, NEW26);
-    expect(r.count).toBe(124);
+    expect(r.count).toBe(134);   // 2026-12-07 세리머니 10개를 더했다
     expect(r.names.every(Boolean)).toBe(true);   // 이름·모양(ITEM_LOOKS)이 모두 있다
     expect(r.thrown).toEqual([]);
     expect(r.same).toEqual(SOUNDS);   // 소리만 그림이 같다
@@ -6819,5 +6819,93 @@ test.describe('이번 주 편 가르기(2026-11-30)', () => {
     expect(e2).toEqual([]);
     expect((await labels(early)).filter((l) => ['개인', '팀', '편'].includes(l))).toEqual(['개인', '팀']);
     await early.close();
+  });
+});
+
+test.describe('홈런 세리머니·세트(2026-12-07)', () => {
+  // seed 42 첫 공은 정확히 치면 홈런이다. 입은 모습을 바꾸고 10구를 새로 시작해 그 공을 친다
+  const hrWith = async (page, look) => {
+    await page.evaluate((look) => { walkoff.setWallet({ look: { ...walkoff.currentLook(), ...look } }); walkoff.startGame('challenge'); }, look);
+    await page.waitForFunction(() => walkoff.game.state === 'pitch');
+    await pressAt(page, 0);
+  };
+  const after = (page, t) => page.waitForFunction((t) => walkoff.game.state === 'result' && walkoff.game.flightT > t, t, { timeout: 15_000 });
+
+  test('세리머니를 입은 사람만 세리머니가 끝날 때까지 카메라가 타석에 머물렀다가 공을 따라가고, HOMERUN이 뜨는 때와 카메라가 돌아오는 때는 그대로다', async ({ page }) => {
+    const errors = await open(page, '?seed=42');
+    // 장면마다 카메라가 타석에서 떨어진 거리를 남긴다(기다린 뒤 한 번 읽으면 느린 기계에서 때를 놓친다). 이번 판 결과(세리머니)의 장면만
+    await page.evaluate(() => {
+      window.camTrace = [];
+      const tick = () => { const g = walkoff.game; if (g.state === 'result' && (g.outcome?.cel ?? null) === window.camCel) window.camTrace.push([g.flightT, Math.abs(walkoff.cam.z - walkoff.CAM_HOME.z)]); requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    const run = async (cel) => {
+      await page.evaluate((cel) => { window.camCel = cel === 'celebrate-none' ? null : cel; window.camTrace.length = 0; }, cel);
+      await hrWith(page, { celebrate: cel });
+      await after(page, 2.5);
+      return page.evaluate(() => {
+        const during = (a, b) => window.camTrace.filter(([t]) => t >= a && t <= b).map(([, d]) => d);
+        return { kind: walkoff.game.outcome.kind, cel: walkoff.game.outcome.cel ?? null, reveal: walkoff.game.revealAt, back: walkoff.chaseEnd(walkoff.game.outcome), mid: during(1.0, 1.4), late: during(2.3, 2.5) };
+      });
+    };
+    const none = await run('celebrate-none'), flip = await run('celebrate-batflip');
+    expect([none.kind, none.cel, flip.kind, flip.cel]).toEqual(['hr', null, 'hr', 'celebrate-batflip']);
+    expect([none.mid.length > 0, flip.mid.length > 0, flip.late.length > 0]).toEqual([true, true, true]);
+    expect(Math.min(...none.mid)).toBeGreaterThan(5);   // 세리머니가 없으면 0.4초쯤 떠나 1.0초에는 10m 넘게 앞
+    expect(Math.max(...flip.mid)).toBeLessThan(0.01);   // 빠던(맞은 뒤 0.3~1.55초) 동안은 타석
+    expect(Math.min(...flip.late)).toBeGreaterThan(5);   // 끝나면 공을 따라간다(2.4초에 20m 앞)
+    expect([flip.reveal, flip.back]).toEqual([none.reveal, none.back]);
+    expect(errors).toEqual([]);
+  });
+
+  test('세트 물건을 다 입고 홈런을 치면 공이 떨어지기 0.45초 전부터 폭죽 여덟 번과 냥 합창이 나고, 하나라도 빠지면 연출도 소리도 없다', async ({ page }) => {
+    const errors = await open(page, '?seed=42');
+    await page.evaluate(() => {
+      window.heard = [];
+      for (const name of ['firework', 'meowChorus', 'storm', 'flame', 'bells']) {
+        const f = walkoff.Sound[name];
+        walkoff.Sound[name] = (...a) => { window.heard.push([name, walkoff.game.flightT]); return f(...a); };
+      }
+    });
+    const CAT = { helmet: 'helmet-cat', glove: 'glove-catpaw', shoe: 'shoe-cat', sound: 'sound-cat' };
+    const run = async (look, until) => {
+      await page.evaluate(() => { window.heard.length = 0; });
+      await hrWith(page, look);
+      await after(page, until);
+      return page.evaluate(() => ({ kind: walkoff.game.outcome.kind, sets: walkoff.game.outcome.sets ?? [], land: walkoff.chaseEnd(walkoff.game.outcome) - 0.35, heard: window.heard.slice() }));
+    };
+    const miss = await run({ ...CAT, sound: 'sound-wood' }, 4.8);   // 타격음 하나가 빠졌다(연출은 4.1초에 시작할 때)
+    expect([miss.kind, miss.sets, miss.heard]).toEqual(['hr', [], []]);
+    const cat = await run(CAT, 6.6);
+    expect([cat.kind, cat.sets]).toEqual(['hr', ['cat']]);
+    const at = (n) => cat.heard.filter(([name]) => name === n).map(([, t]) => t);
+    expect([at('firework').length, at('meowChorus').length, at('storm').length]).toEqual([8, 1, 0]);
+    expect(at('firework')[0]).toBeGreaterThanOrEqual(cat.land - 0.45);   // 첫 폭죽은 연출을 시작한 뒤
+    expect(at('firework')[0]).toBeLessThan(cat.land - 0.45 + 0.25);
+    expect(at('firework')[7] - at('firework')[0]).toBeGreaterThan(2);   // 마지막 폭죽은 2.2초 뒤(한꺼번에 울리지 않는다)
+    expect(errors).toEqual([]);
+  });
+
+  test('상점: 세트 물건을 고르면 아래 안내 줄 끝에 세트 진행(가진 수)이 붙고, 다 입으면 완성으로 바뀐다. 세트가 아닌 물건에는 안 붙는다', async ({ page }) => {
+    const owned = ['helmet-cat', 'glove-catpaw', 'shoe-cat', 'sound-cat'];   // 고양이 세트를 다 가졌고 헬멧만 안 입었다
+    const errors = await open(page, '?seed=42', { login: true, api: { account: { coins: 5000, owned, look: { glove: 'glove-catpaw', shoe: 'shoe-cat', sound: 'sound-cat' } } } });
+    await page.waitForFunction(() => walkoff.wallet.coins === 5000 && walkoff.wallet.owned.length === 4);
+    await page.evaluate(() => walkoff.openShop('shop'));
+    await tap(page, '헬멧');
+    await tap(page, '고양이');
+    await expect.poll(() => drawnTexts(page)).toContain('고양이 · 보유 · 고양이 세트 4/4');
+    await tap(page, '금색');
+    expect((await drawnTexts(page)).some((t) => /^금색 · [0-9,]+코인 · 금 세트 0\/4$/.test(t))).toBe(true);
+    await tap(page, '세리머니');
+    await tap(page, '빠던');
+    const texts = await drawnTexts(page);
+    expect(texts).toContain('빠던 · 800코인');
+    expect(texts.some((t) => t.includes(' 세트 '))).toBe(false);
+    await tap(page, '헬멧');
+    await tap(page, '고양이');
+    await tap(page, '착용하기');   // 헬멧까지 입으면 세트 완성
+    await expect.poll(() => drawnTexts(page)).toContain('고양이 · 착용 중 · 고양이 세트 완성');
+    expect(errors.calls.filter((c) => c.path === '/shop/equip').map((c) => c.body)).toEqual([{ item: 'helmet-cat' }]);
+    expect(errors).toEqual([]);
   });
 });

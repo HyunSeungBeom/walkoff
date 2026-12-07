@@ -106,17 +106,17 @@ export const Sound = (() => {
   }
   // 고양이 '냥'(2026-11-12): 톱니파(560 → 820 → 470Hz, 7Hz로 살짝 떨린다)를 입 모양 대역 둘로 거르고, 둘째 대역을 '냐'(높게)에서 '앙'(낮게)으로 옮긴다.
   // 코로 내는 'ㄴ'처럼 부드럽게 커지며 시작한다. 오리 '꽥'처럼 낮은 울림은 넣지 않고, 세게 칠수록 조금 높고 길다
-  function meow(power) {
+  function meow(power, { delay = 0, pitch = 1, gain = 1 } = {}) {   // delay·pitch·gain은 세트 '냥' 합창(2026-12-07)이 쓴다. 기본값이면 타격음 그대로
     if (!ac || !on) return;
-    const t0 = ac.currentTime, dur = 0.36 + 0.06 * power, o = ac.createOscillator(), lfo = ac.createOscillator(), wob = ac.createGain(), g = ac.createGain();
+    const t0 = ac.currentTime + delay, dur = 0.36 + 0.06 * power, o = ac.createOscillator(), lfo = ac.createOscillator(), wob = ac.createGain(), g = ac.createGain();
     o.type = 'sawtooth';
-    o.frequency.setValueAtTime(560 + 60 * power, t0); o.frequency.linearRampToValueAtTime(820 + 80 * power, t0 + 0.11); o.frequency.exponentialRampToValueAtTime(470, t0 + dur);
+    o.frequency.setValueAtTime((560 + 60 * power) * pitch, t0); o.frequency.linearRampToValueAtTime((820 + 80 * power) * pitch, t0 + 0.11); o.frequency.exponentialRampToValueAtTime(470 * pitch, t0 + dur);
     lfo.type = 'sine'; lfo.frequency.value = 7; wob.gain.value = 14;
     lfo.connect(wob).connect(o.frequency);
-    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.7, t0 + 0.05); g.gain.linearRampToValueAtTime(0.5, t0 + 0.2); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.7 * gain, t0 + 0.05); g.gain.linearRampToValueAtTime(0.5 * gain, t0 + 0.2); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     for (const [f, q, k] of [[[480, 950, 680], 3, 1], [[2300, 1500, 1050], 5, 0.6]]) {   // [처음·0.11초·끝 주파수], 날카로움(Q), 크기
       const bp = ac.createBiquadFilter(), lv = ac.createGain();
-      bp.type = 'bandpass'; bp.Q.value = q; bp.frequency.setValueAtTime(f[0], t0); bp.frequency.linearRampToValueAtTime(f[1], t0 + 0.11); bp.frequency.exponentialRampToValueAtTime(f[2], t0 + dur);
+      bp.type = 'bandpass'; bp.Q.value = q; bp.frequency.setValueAtTime(f[0] * pitch, t0); bp.frequency.linearRampToValueAtTime(f[1] * pitch, t0 + 0.11); bp.frequency.exponentialRampToValueAtTime(f[2] * pitch, t0 + dur);
       lv.gain.value = k; o.connect(bp).connect(lv).connect(g);
     }
     g.connect(master);
@@ -356,5 +356,19 @@ export const Sound = (() => {
     ding() { tone({ freq: 880, dur: 0.12, peak: 0.15 }); tone({ freq: 1320, dur: 0.18, peak: 0.12, delay: 0.08 }); },
     tick() { tone({ freq: 1400, dur: 0.035, type: 'square', peak: 0.06 }); },
     groan() { noise({ dur: 0.6, type: 'lowpass', freq: 500, peak: 0.12, attack: 0.15 }); },
+    // 세트 홈런 연출 소리(2026-12-07 사용자 '세트 14개 모두'). main이 연출 시계에 맞춰 하나씩 부른다
+    firework(k = 1, glitter = false) {   // 폭죽 '팡': 터지는 소리와 퍼지는 울림, 멀리서 타닥. 금(glitter)은 반짝이며 오래 타닥인다
+      noise({ dur: 0.03, type: 'highpass', freq: 3000, peak: 0.22 * k });
+      noise({ dur: 0.55, type: 'lowpass', freq: 1500, freqTo: 140, peak: 0.32 * k, attack: 0.003 });
+      tone({ freq: 120, freqTo: 50, dur: 0.35, peak: 0.12 * k });
+      for (let i = 0, n = glitter ? 9 : 4; i < n; i++) noise({ dur: 0.02, freq: 2500 + Math.random() * 3500, q: 2, peak: (0.03 + Math.random() * 0.04) * k, delay: 0.12 + Math.random() * (glitter ? 0.9 : 0.4) });
+    },
+    flame(k = 1) {   // 불기둥 '훅': 낮은 데서 높게 올라가는 바람 소리
+      noise({ dur: 0.45, freq: 500, freqTo: 1300, q: 0.6, peak: 0.14 * k, attack: 0.06 });
+      noise({ dur: 0.35, type: 'lowpass', freq: 400, peak: 0.12 * k, attack: 0.05 });
+    },
+    meowChorus() { for (const [d, p] of [[0, 1], [0.12, 1.25], [0.2, 0.85], [0.33, 1.1], [0.45, 0.95]]) meow(0.5, { delay: d, pitch: p, gain: 0.45 }); },   // 관중석 '냥' 합창(높낮이가 다른 다섯 마리)
+    storm(power) { thunder(power); },   // 번개 세트의 천둥(타격음 천둥과 같은 소리)
+    bells() { jingle(0.6); },   // 겨울 세트의 방울(징글벨 타격음과 같은 소리)
   };
 })();

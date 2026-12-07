@@ -8,7 +8,7 @@ export const TEAM_TOP = 5;
 // 주 중간인 화요일이라 11-30 주 목록에 11-23 주 1등 팀 표시가 12-01부터 붙는다(2026-11-24 사용자, 대결과 같은 날)
 export const CHAMP_FROM = '2026-12-01';
 
-export const SLOTS = ['bat', 'helmet', 'glove', 'shoe', 'uniform', 'number', 'trail', 'sound'];
+export const SLOTS = ['bat', 'helmet', 'glove', 'shoe', 'uniform', 'number', 'trail', 'sound', 'celebrate'];   // celebrate: 홈런 세리머니(2026-11-23)
 
 // 가격은 서버가 정한다(게임이 보낸 가격은 믿지 않는다). 가격 0은 처음부터 가진 기본 물건이다
 export const ITEMS = [
@@ -138,6 +138,16 @@ export const ITEMS = [
   { id: 'trail-gift', slot: 'trail', price: 800, sale: 'winter' },
   { id: 'sound-jingle', slot: 'sound', price: 500, sale: 'winter' },
   { id: 'trail-sleigh', slot: 'trail', price: 10000, sale: 'winter' },
+  { id: 'celebrate-none', slot: 'celebrate', price: 0 },   // 홈런 세리머니(2026-11-23 사용자 '상점 아이템 더 추가', 12-07 시안 9개 모두·값 그대로)
+  { id: 'celebrate-batflip', slot: 'celebrate', price: 800 },
+  { id: 'celebrate-skyflip', slot: 'celebrate', price: 1500 },
+  { id: 'celebrate-shoulder', slot: 'celebrate', price: 600 },
+  { id: 'celebrate-banzai', slot: 'celebrate', price: 300 },
+  { id: 'celebrate-point', slot: 'celebrate', price: 1200 },
+  { id: 'celebrate-heart', slot: 'celebrate', price: 500 },
+  { id: 'celebrate-bow', slot: 'celebrate', price: 300 },
+  { id: 'celebrate-dance', slot: 'celebrate', price: 2000 },
+  { id: 'celebrate-flip', slot: 'celebrate', price: 5000 },
 ];
 
 // 기간 한정 물건(2026-11-23 사용자 '겨울 한정'). 판매 첫날·마지막 날은 한국 시간 날짜다. 기간이 지나도 가진 사람은 계속 입고,
@@ -149,6 +159,27 @@ export function saleOn(it, day) {
   if (!s) return 'on';
   return day < s.from ? 'soon' : day > s.to ? 'over' : 'on';
 }
+
+// 세트(2026-11-23 사용자 '상점 아이템 더 추가', 12-07 시안 14개 모두): 같은 결의 물건을 모두 입으면 홈런 때 관중석 앞 하늘에 연출이 나온다. 입은 물건으로 게임이 정하고
+// 서버는 따로 보지 않는다(물건은 이미 서버가 산 것만 입힌다). 이름·연출은 화면 쪽(main.js SET_FX)
+export const SETS = [
+  { id: 'cat', items: ['helmet-cat', 'glove-catpaw', 'shoe-cat', 'sound-cat'] },
+  { id: 'gold', items: ['bat-gold', 'helmet-gold', 'glove-gold', 'shoe-gold'] },
+  { id: 'lightning', items: ['bat-lightning', 'trail-lightning', 'shoe-bolt', 'sound-thunder'] },
+  { id: 'fire', items: ['bat-fire', 'glove-fire', 'trail-fire'] },
+  { id: 'rainbow', items: ['bat-rainbow', 'trail-rainbow', 'uniform-rainbow'] },
+  { id: 'space', items: ['helmet-astro', 'uniform-galaxy', 'trail-comet', 'shoe-rocket'] },
+  { id: 'neon', items: ['glove-neon', 'shoe-neon', 'uniform-neon'] },
+  { id: 'bear', items: ['helmet-bear', 'glove-bearpaw', 'shoe-bear'] },
+  { id: 'panda', items: ['helmet-panda', 'glove-pandapaw', 'shoe-panda'] },   // F 칸 물건(2026-11-23)으로 채운 세트
+  { id: 'rabbit', items: ['helmet-rabbit', 'glove-rabbitpaw', 'shoe-rabbit'] },
+  { id: 'dino', items: ['helmet-dino', 'glove-dinoclaw', 'shoe-dino'] },
+  { id: 'tiger', items: ['helmet-tiger', 'glove-tigerpaw', 'shoe-tiger'] },
+  { id: 'penguin', items: ['helmet-penguin', 'shoe-penguin', 'trail-snow'] },
+  { id: 'winter', items: ['helmet-santa', 'uniform-santa', 'glove-mitten', 'shoe-furboot'] },   // 겨울 한정 물건
+];
+// 입은 모습(look: 종류 → 물건 id)으로 다 갖춘 세트들
+export const setsOf = (look) => { const on = new Set(Object.values(look ?? {})); return SETS.filter((s) => s.items.every((id) => on.has(id))); };
 
 // 선물하기(2026-11-10 사용자 결정): 상점 물건만 보내고, 한 사람이 하루(한국 시간)에 GIFTS_PER_DAY번, 10구 랭킹 판을 GIFT_MIN_GAMES판 넘게 친 계정만 보낸다(부계정 막기).
 // 서버(worker/src/gifts.js)가 정하고, 게임은 안내 글에 쓴다

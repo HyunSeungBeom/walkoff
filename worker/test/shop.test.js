@@ -9,6 +9,13 @@ test('물건 목록: id가 겹치지 않고, 종류마다 무료 기본 물건�
   assert.ok(ITEMS.every((i) => SLOTS.includes(i.slot) && Number.isInteger(i.price) && i.price >= 0));
 });
 
+test('착용: 홈런 세리머니(2026-12-07)도 산 것만 입고, 안 산 것·모르는 세리머니는 없음(기본)으로', () => {
+  assert.equal(DEFAULTS.celebrate, 'celebrate-none');
+  assert.equal(lookOf('{"celebrate":"celebrate-batflip"}', []).celebrate, 'celebrate-none');
+  assert.equal(lookOf('{"celebrate":"celebrate-batflip"}', ['celebrate-batflip']).celebrate, 'celebrate-batflip');
+  assert.equal(lookOf('{"celebrate":"celebrate-moonwalk"}', ['celebrate-moonwalk']).celebrate, 'celebrate-none');
+});
+
 test('코인: 점수의 1/100(버림)', () => {
   assert.equal(coinsFor(3050), 30);
   assert.equal(coinsFor(99), 0);

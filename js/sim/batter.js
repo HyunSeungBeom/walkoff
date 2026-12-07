@@ -16,6 +16,7 @@ import { catchTime } from '../core/flight.js';
 import { port } from './port.js';
 import { flatDist, unitTo } from './geom.js';
 import { alongRoute, arcRoute, JOG, RUN_START, runTrack, SPRINT, trackAt } from './route.js';
+import { CELEBRATE_AT, celebrationOf } from './celebrate.js';
 
 // 타석 자리(우타, 좌타는 x를 뒤집는다): 홈플레이트 가운데에서 3루 쪽으로 1m. 친 타자는 여기서 뛰기 시작한다
 export const BATTER_X = -1.0, BATTER_Z = 0.3;
@@ -54,7 +55,10 @@ export function runPlan(r) {
   else if (r.kind === 'single') plan = { pts: [...banana, toward(BASE1, BASE2, 4.5)] };
   else if (r.kind === 'double') plan = { pts: [...banana, toward(BASE1, BASE2, 7), toward(BASE2, BASE1, 0.95)], brake: SLIDE_BRAKE, slide: true };
   else if (r.kind === 'triple') plan = { route: arcRoute(S, [BASE1, BASE2], toward(BASE3, BASE2, 0.95), 4), brake: SLIDE_BRAKE, slide: true, slideBag: toward(BASE3, BASE2, 0.3) };   // 1·2루를 돌아 3루에 미끄러져 들어간다
-  else if (r.kind === 'hr') plan = { route: trotRoute(S), gait: JOG, delay: 0.5, brake: 3 };   // 홈에서는 천천히 줄여 밟는다
+  else if (r.kind === 'hr') {   // 홈에서는 천천히 줄여 밟는다. 세리머니(celebrate.js)를 입었으면 타석에서 세리머니를 마치고 뛴다(배트 메고 걷기는 멘 채)
+    const c = celebrationOf(r.cel);
+    plan = { route: trotRoute(S), gait: JOG, delay: c ? Math.max(0.5, CELEBRATE_AT + c.len - runStartOf(batsOf(r))) : 0.5, brake: 3, carry: !!c?.carry };
+  }
   if (plan) {
     plan.gait ??= SPRINT; plan.until ??= Infinity; plan.delay ??= 0;
     plan.route ??= smoothRoute(plan.pts);

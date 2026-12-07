@@ -12,20 +12,21 @@ import { groundPath, interceptGround, sprintTime } from './core/race.js';
 import { AIM, FAIR_MS, FOUL_MS, judgeSwing as judgeSwingIn, judgeTake as judgeTakeIn, PERFECT_MS } from './core/judge.js';
 import { applyScenario as applyScenarioIn, leadAt, makeScenario as makeScenarioIn, SCENARIOS, scenarioPitch, scenarioPoints } from './core/scenario.js';
 import { carryOf, catchTime, flightDuration, flightPos } from './core/flight.js';
-import { GIFT_MIN_GAMES, GIFTS_PER_DAY, ITEMS, SALES, SLOTS, TEAM_IDS, TEAM_TOP, saleOn } from './core/catalog.js';
+import { GIFT_MIN_GAMES, GIFTS_PER_DAY, ITEMS, SALES, SETS, setsOf, SLOTS, TEAM_IDS, TEAM_TOP, saleOn } from './core/catalog.js';
 import { TITLES, TIERS, titleById, countsOf, addCounts, cleanCounts, titlesFor, topTitle } from './core/titles.js';
 import { ALL_BONUS, advanceMissions, cleanMissionState, gameFacts, missionGain, missionsOn, TIER_COINS } from './core/missions.js';
 import { isSide, SIDE_MIN, SIDES, SIDES_FROM, topicOn } from './core/sides.js';
 import { checkNick } from './core/nick.js';
 import { connect } from './sim/port.js';
 import { bendJoint, smooth, unit3, V } from './sim/geom.js';
-import { pitcherHandAt, pitcherSkeleton, WINDUP } from './sim/pose.js';
+import { blendSkeleton, pitcherHandAt, pitcherSkeleton, WINDUP } from './sim/pose.js';
 import { alongRoute, makeLeg, phaseIndex, routeState, SPRINT, standingRunner } from './sim/route.js';
 import { batsOf, BATTER_X, BATTER_Z, runnerReach, runStartOf } from './sim/batter.js';
 import { plantDist, runnerSkeleton, runStep } from './sim/runpose.js';
 import { actorSkeleton, actorState, CATCHER_F, DEFENSE, FIELDERS, fieldersAt, fieldPlay, homeOf, PITCHER_F, pitcherFielding } from './sim/fielding.js';
 import { baseRunnersAt, DUGOUT, runnerAt, scenarioRuns as scenarioRunsIn, walkoffTime as walkoffTimeIn } from './sim/runner.js';
 import { faceMood, facesFor } from './sim/faces.js';
+import { CELEBRATE_AT, celebrateBat, celebrateSkeleton, celebrationOf } from './sim/celebrate.js';
 import { addTiming, labelSwing, labelTake, missionLine, missionName, missionShort, PITCH_COLORS, PITCH_NAMES, scenarioLabel, scenarioMessage, SIDE_TEXT, sideInk, sideLine, STYLE_NAMES, STYLE_TIPS, suggestCalib, timingOf, timingText, zoneOffText } from './view/text.js';
 import { nextQuality, QUALITY, QUALITY_MIN_FRAMES, QUALITY_TOP, QUALITY_WINDOW_MS, qualityStart, qualityStats } from './view/quality.js';
 import { game, settings } from './game/state.js';
@@ -162,6 +163,7 @@ function drawField() {
     ctx.fillStyle = g; ctx.fillRect(p.x - R, p.y - R, R * 2, R * 2);
     ctx.fillStyle = '#fffbe8'; ctx.fillRect(p.x - p.s * 3, p.y - p.s, p.s * 6, p.s * 2);
   }
+  drawSetFx();   // 세트 홈런 연출(관중석 앞 하늘, 전광판·담장 뒤)
   drawScoreboard();   // 관중 다음에 그려 관중에 가리지 않는다
 
   // 담장과 경고 트랙
@@ -2456,7 +2458,7 @@ function drawBatterFigure(k, col, dy = 0) {
         }
       }
     }
-    const hp = k.hands ? P(hand) : null;   // 타자 손은 배트와 함께 그린다
+    const hp = k.hands && !(k.grip === 2 || (k.grip === 1 && side === 'r')) ? P(hand) : null;   // 타자 손은 배트와 함께 그린다(세리머니는 쥔 손만)
     if (!hp) return;
     if (k.mitt === side) {   // 투수·수비수 글러브: 손목에서 손 쪽으로 누운 타원과 주머니
       const wp = P(wrist), ang = wp ? Math.atan2(hp.y - wp.y, hp.x - wp.x) : 0;
@@ -2796,7 +2798,7 @@ function drawBatterFigure(k, col, dy = 0) {
     drawBat(hp, tp, 0.034 * hp.s, 0.068 * tp.s, tp.s, col, fxOf(look.bat), true);
     const ang = Math.atan2(tp.y - hp.y, tp.x - hp.x);
     if (gfx === 'fire') gloveGlow(h2 ? { x: (hp.x + h2.x) / 2, y: (hp.y + h2.y) / 2 } : hp, 0.13 * hp.s, fxTime());
-    for (const q of [hp, h2]) {   // 장갑 낀 두 손이 배트를 감싸 쥔다(손가락 마디 두 줄)
+    for (const q of k.grip === 1 ? [hp] : [hp, h2]) {   // 장갑 낀 두 손이 배트를 감싸 쥔다(손가락 마디 두 줄). 세리머니에서 한 손으로 쥐면 하나
       if (!q) continue;
       ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(ang);
       ctx.fillStyle = col('glove'); ctx.beginPath(); ctx.ellipse(0, 0, 0.047 * q.s, 0.042 * q.s, 0, 0, Math.PI * 2); ctx.fill();
@@ -3246,6 +3248,289 @@ function drawDroppedBat(t) {
   drawBat(a, b, 0.034 * a.s, 0.068 * b.s, b.s, (n) => C[n], fxOf(currentLook().bat), true);
 }
 
+// ===== 홈런 세리머니(2026-11-23, 몸짓·배트는 sim/celebrate.js) =====
+// 맞은 뒤 CELEBRATE_AT초부터 len초 동안 타석에서 세리머니를 한다. 처음 CEL_BLEND초는 스윙 마무리 자세(두 손으로 쥔 배트)에서 섞는다
+const CEL_BLEND = 0.15;
+function celebratingNow() {
+  const r = liveOutcome(), c = r && r.kind === 'hr' ? celebrationOf(r.cel) : null, u = c ? game.flightT - CELEBRATE_AT : -1;
+  return u >= 0 && u < c.len ? { c, u } : null;
+}
+function drawCelebration({ c, u }, tau) {
+  lastBatKeys = null;
+  drawCelebrationFigure(c, u, celebrationPose(c, u, tau, game.swingAim));
+}
+// 세리머니 u초의 뼈대. 처음 CEL_BLEND초는 스윙 마무리(tau초) 자세에서 섞는다
+function celebrationPose(c, u, tau, aim = null) {
+  const k = celebrateSkeleton(c, Math.min(u, c.len - 1e-3));
+  if (u >= CEL_BLEND) return k;
+  const a = batterSkeleton(tau, null, aim), w = smooth(u / CEL_BLEND), L3 = (p, q) => [0, 1, 2].map((i) => lerp(p[i], q[i], w));
+  a.hands = { l: a.hand, r: V.add(a.hand, V.mul(V.sub(a.tip, a.hand), 0.1)) };
+  a.brim ??= V.add(a.head, [0.03, -0.04, 0.12]);
+  return { ...blendSkeleton(a, k, w), noBat: false, grip: 2, hand: L3(a.hand, k.hand ?? a.hand), tip: L3(a.tip, k.tip ?? a.tip), world: false };
+}
+// 세리머니하는 타자와 손을 떠난 배트(타자보다 멀면 먼저), 손 하트의 분홍 하트. 상점 미리 보기도 이것으로 그린다
+function drawCelebrationFigure(c, u, k) {
+  const bat = celebrateBat(c, u), behind = bat && (bat.a[2] + bat.b[2]) / 2 > k.chest[2];
+  if (behind) drawThrownBat(bat);
+  drawFigureShadow(k);
+  const C = batterColors();
+  drawBatterFigure(k, (name) => C[name], 0);
+  if (bat && !behind) drawThrownBat(bat);
+  if (c.pop && u >= c.pop[0] && u < c.pop[1]) {   // 손 하트: 머리 위로 분홍 하트가 커지며 떠오르다 사라진다
+    const w = (u - c.pop[0]) / (c.pop[1] - c.pop[0]), q = batterPoint(V.add(k.head, [0, 0.3 + 0.14 * w, 0]));
+    if (q) { ctx.save(); ctx.globalAlpha = Math.min(1, (1 - w) / 0.25); drawHeart(q.x, q.y, q.s * (0.05 + 0.05 * easeOut(Math.min(1, w * 3))), '#ff5c93'); ctx.restore(); }
+  }
+}
+function drawThrownBat(q) {   // q: celebrateBat의 손잡이 a·끝 b(타자 뼈대 좌표)
+  const a = batterPoint(q.a), b = batterPoint(q.b);
+  if (!a || !b) return;
+  const C = batterColors();
+  drawBat(a, b, 0.034 * a.s, 0.068 * b.s, b.s, (n) => C[n], fxOf(currentLook().bat), true);
+}
+// 상점 세리머니 칸 미리 보기: 준비 자세 → 스윙 → 세리머니 → 잠깐 멈춤을 되풀이한다(고르면 처음부터, sh.demo)
+const CEL_DEMO = { swing: 0.6, rest: 0.8 };
+function celebrateDemoAt(sh) {
+  const c = celebrationOf(currentLook().celebrate), tau = ((performance.now() - sh.demo) / 1000) % ((c ? CELEBRATE_AT + c.len : 0.6) + CEL_DEMO.swing + CEL_DEMO.rest) - CEL_DEMO.swing;
+  if (!c || tau < 0) return { k: batterSkeleton(null) };
+  if (tau < CELEBRATE_AT) return { k: batterSkeleton(tau) };
+  const u = tau - CELEBRATE_AT;
+  return { k: celebrationPose(c, u, tau), c, u };
+}
+// 세리머니가 끝나고 뛰는 동안에도 손을 떠난 배트를 누운 자리(아직 날면 나는 자리)에 그린다
+function drawCelebrateBat(t) {
+  const c = celebrationOf(game.outcome?.cel), q = c && celebrateBat(c, t - CELEBRATE_AT);
+  if (q) drawThrownBat(q);
+}
+
+// ===== 세트 홈런 연출(2026-11-23, 세트 목록은 core/catalog.js SETS) =====
+// 세트를 다 입고 홈런을 치면 공이 관중석에 떨어지기 SET_LEAD초 전부터 SET_T초 동안 관중석 앞 하늘에 연출이 나온다. 공을 따라간 카메라와 돌아온
+// 타석 카메라 둘 다에서 보이게 높이 9~28m에 둔다(PC 타석 화면은 그보다 높으면 위 점수 띠에 가린다). 세리머니(타자 동작)와 겹치지 않게 배경에만 그리고,
+// 전광판·담장이 그 앞을 가린다. 무작위 없이 hash01과 시간으로 정한다
+const SET_LEAD = 0.45, SET_T = 3.6;
+const SET_FX = {
+  cat: { name: '고양이', fx: 'paw', colors: ['#ffa63d', '#ff8fb1', '#ffe2bd'] },
+  gold: { name: '금', fx: 'gold', colors: ['#ffd54a', '#fff3b0', '#ffb020'] },
+  lightning: { name: '번개', fx: 'lightning' },
+  fire: { name: '불', fx: 'flame', colors: ['#ff5a1f', '#ffb02e', '#ff2d2d'] },
+  rainbow: { name: '무지개', fx: 'rainbow' },
+  space: { name: '우주', fx: 'meteor' },
+  neon: { name: '네온', fx: 'neon' },
+  bear: { name: '곰', fx: 'paw', colors: ['#c07a3e', '#ffcf6a', '#f2e2c4'] },
+  panda: { name: '판다', fx: 'paw', colors: ['#ffffff', '#3a3d46', '#d9dde6'] },
+  rabbit: { name: '토끼', fx: 'paw', colors: ['#ffb3d1', '#ffffff', '#ff7aa8'] },
+  dino: { name: '공룡', fx: 'paw', colors: ['#6fdc5a', '#f4e04d', '#b8f5a8'] },
+  tiger: { name: '호랑이', fx: 'paw', colors: ['#ff9a2e', '#2a2320', '#ffd9a0'] },
+  penguin: { name: '펭귄', fx: 'aurora' },
+  winter: { name: '겨울', fx: 'snow' },
+};
+function setClock() {
+  const r = liveOutcome();
+  if (!r || r.kind !== 'hr' || !r.sets?.length) return null;
+  const e = game.flightT - (chaseLand(r) - SET_LEAD);
+  return e >= 0 && e < SET_T ? { r, e } : null;
+}
+function drawSetFx() {
+  const s = setClock();
+  if (!s) return;
+  playSetSounds(s);
+  ctx.save();
+  for (const id of s.r.sets) { const f = SET_FX[id]; if (f) SET_DRAW[f.fx](s.e, f, s.r); }
+  ctx.restore();
+}
+// 번개가 칠 때 화면 전체가 번쩍인다(사람·공 위, 점수 띠 아래)
+function drawSetFlash() {
+  const s = setClock();
+  if (!s || !s.r.sets.some((id) => SET_FX[id]?.fx === 'lightning')) return;
+  const age = Math.min(...LIGHTNING_T.map((t) => (s.e >= t ? s.e - t : 9)));
+  if (age > 0.14) return;
+  ctx.save(); ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+  ctx.fillStyle = `rgba(215,230,255,${(0.32 * (1 - age / 0.14)).toFixed(3)})`; ctx.fillRect(0, 0, view.w, view.h);
+  ctx.restore();
+}
+// 폭죽 자리: 첫 발은 공이 떨어진 쪽, 나머지는 좌우로 번갈아(전광판 가운데 8도는 비운다). [터지는 때, 각, 높이 m]
+const BURSTS = [[0, null, 14], [0.3, -26, 17], [0.55, 21, 12], [0.9, -38, 15], [1.2, 33, 18], [1.55, -12, 13], [1.85, 12, 16], [2.2, -30, 12]];
+function burstSpot(r, i) {
+  const [t0, da, h] = BURSTS[i];
+  let a = da ?? clamp(r.spray ?? 0, -40, 40);
+  if (Math.abs(a) < 8) a = 8 * (Math.sign(a) || 1);
+  const [x, z] = polar(a, fenceDist(a) + 6);
+  return { t0, x, y: h, z };
+}
+// 모양: 공(사방으로 퍼짐)은 방향과 빠르기, 발자국은 큰 볼록살 하나와 발가락 넷의 테두리 점(화면에 늘 정면으로)
+const BURST_BALL = Array.from({ length: 34 }, (_, i) => { const a = (i / 34) * Math.PI * 2 + 0.2 * ((i * 0.618) % 1), v = 0.65 + 0.35 * ((i * 0.381 + 0.17) % 1); return [Math.cos(a) * v, Math.sin(a) * v]; });   // hash01은 아래에서 정의돼 모듈을 읽을 때 못 쓴다(황금비로 고르게 섞는다)
+const BURST_PAW = [
+  ...Array.from({ length: 14 }, (_, i) => { const a = (i / 14) * Math.PI * 2; return [0.46 * Math.cos(a), -0.28 + 0.36 * Math.sin(a)]; }),
+  ...[[-0.62, 0.32], [-0.23, 0.68], [0.23, 0.68], [0.62, 0.32]].flatMap(([cx, cy]) => Array.from({ length: 6 }, (_, i) => { const a = (i / 6) * Math.PI * 2; return [cx + 0.17 * Math.cos(a), cy + 0.2 * Math.sin(a)]; })),
+];
+function drawBurst(b, e, cols, shape, glitter = false) {
+  const a = e - b.t0, p = project(b.x, b.y, b.z), lite = !quality.q.glow;   // 품질 0단계는 번짐 점을 뺀다
+  if (!p || a < -0.4 || a > 1.7) return;
+  if (a < 0) {   // 쏘아 올린 불씨가 0.4초 동안 올라온다
+    const q = project(b.x, b.y - 9 * (-a / 0.4), b.z);
+    if (q) { ctx.globalAlpha = 0.9; ctx.fillStyle = cols[1]; ctx.beginPath(); ctx.arc(q.x, q.y, Math.max(2, 0.3 * q.s), 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1; }
+    return;
+  }
+  const R = 11 * p.s, grow = (t) => 1 - Math.exp(-Math.max(0, t) / 0.2), fall = (t) => (glitter ? 1.1 : 1.8) * t * t * p.s, fade = clamp(1 - (a - (glitter ? 0.8 : 0.55)) / 0.9, 0, 1);
+  const dot = Math.max(2.5, 0.4 * p.s * (1 - 0.35 * Math.min(1, a))), lw = Math.max(1.2, 0.16 * p.s), cx = p.x, cy = p.y + fall(a), g0 = grow(a);
+  ctx.globalCompositeOperation = 'lighter';
+  if (a < 0.16) {   // 터지는 순간 빛
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 0.8);
+    g.addColorStop(0, `rgba(255,255,240,${(0.8 * (1 - a / 0.16)).toFixed(3)})`); g.addColorStop(1, 'rgba(255,255,240,0)');
+    ctx.fillStyle = g; ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+  }
+  if (shape === BURST_PAW) {   // 발자국: 큰 볼록살과 발가락 넷을 채워 그린다(점보다 멀리서도 모양이 읽힌다)
+    ctx.globalAlpha = 0.55 * fade; ctx.fillStyle = cols[0];
+    for (const [x, y, rx, ry] of [[0, -0.28, 0.46, 0.36], [-0.62, 0.32, 0.17, 0.2], [-0.23, 0.68, 0.17, 0.2], [0.23, 0.68, 0.17, 0.2], [0.62, 0.32, 0.17, 0.2]]) {
+      ctx.beginPath(); ctx.ellipse(cx + x * R * g0, cy - y * R * g0, rx * R * g0, ry * R * g0, 0, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  shape.forEach(([ux, uy], i) => {
+    const x = cx + ux * R * g0, y = cy - uy * R * g0;
+    const tw = glitter ? 0.45 + 0.55 * Math.abs(Math.sin(a * 21 + i * 2.3)) : 1;
+    ctx.strokeStyle = ctx.fillStyle = cols[i % cols.length];
+    if (shape === BURST_BALL) {   // 지나온 자리에 꼬리
+      const t1 = Math.max(0, a - 0.14), g1 = grow(t1), f1 = fall(t1) - fall(a);
+      ctx.globalAlpha = 0.8 * fade * tw; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(cx + ux * R * g1, cy - uy * R * g1 + f1); ctx.lineTo(x, y); ctx.stroke();
+    }
+    if (!lite) { ctx.globalAlpha = 0.28 * fade * tw; ctx.beginPath(); ctx.arc(x, y, dot * 2.4, 0, Math.PI * 2); ctx.fill(); }   // 번짐
+    ctx.globalAlpha = fade * tw; ctx.beginPath(); ctx.arc(x, y, dot, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+}
+const LIGHTNING_T = [0.05, 0.45, 0.85, 1.4, 1.95, 2.5], LIGHTNING_A = [null, 18, -22, 30, -10, 8];   // 첫 줄기는 공이 떨어진 쪽
+function drawLightningFx(e, f, r) {
+  LIGHTNING_T.forEach((t0, i) => {
+    const age = e - t0;
+    if (age < 0 || age > 0.32) return;
+    const a = LIGHTNING_A[i] ?? clamp(r.spray ?? 0, -40, 40), [x0, z0] = polar(a + 6, fenceDist(a) + 90), [x1, z1] = polar(a, fenceDist(a) + 10), P0 = project(x0, 70, z0), P1 = project(x1, 9, z1);
+    if (!P0 || !P1) return;
+    const n = 9, L = Math.hypot(P1.x - P0.x, P1.y - P0.y), pts = [];
+    for (let j = 0; j <= n; j++) { const t = j / n, off = j && j < n ? (hash01(i * 31 + j * 7) - 0.5) * 0.22 * L : 0; pts.push([lerp(P0.x, P1.x, t) + off, lerp(P0.y, P1.y, t)]); }
+    const br = pts[4], tip = [br[0] + (hash01(i * 13) - 0.3) * 0.35 * L, br[1] + 0.3 * L];   // 가운데에서 갈라진 가지 하나
+    const k = age < 0.08 ? 1 : 0.5 + 0.5 * Math.sin(age * 90);
+    const line = (w, c) => { ctx.lineWidth = w; ctx.strokeStyle = c; ctx.beginPath(); pts.forEach(([x, y], j) => ctx[j ? 'lineTo' : 'moveTo'](x, y)); ctx.stroke(); ctx.beginPath(); ctx.moveTo(br[0], br[1]); ctx.lineTo(tip[0], tip[1]); ctx.stroke(); };
+    ctx.lineJoin = 'round'; ctx.globalAlpha = clamp(1 - (age - 0.2) / 0.12, 0, 1) * k;
+    if (quality.q.glow) line(Math.max(9, 0.03 * L), 'rgba(140,190,255,0.35)');   // 번짐(품질 0단계는 뺀다)
+    line(Math.max(3, 0.009 * L), '#ffffff');
+  });
+  ctx.globalAlpha = 1;
+}
+const FLAME_A = [-40, -27, -14, 14, 27, 40], FLAME_T = [0, 0.55, 1.1, 1.65, 2.2];
+function drawFlameFx(e, f, r) {
+  FLAME_A.forEach((a, i) => {
+    const [x, z] = polar(a, fenceDist(a) - 0.4), p = project(x, 3, z);
+    if (!p) return;
+    FLAME_T.forEach((t0, j) => {
+      const age = e - t0 - (i % 2) * 0.12;
+      if (age < 0 || age > 0.5) return;
+      const h = 8 * Math.pow(Math.sin(Math.PI * age / 0.5), 0.6) * p.s, w = 1.3 * p.s, fl = Math.sin(e * 40 + i * 2 + j) * 0.12 * w;
+      ctx.globalCompositeOperation = 'lighter';
+      for (const [k, c] of [[1, 'rgba(255,80,20,0.75)'], [0.7, 'rgba(255,170,40,0.85)'], [0.38, 'rgba(255,245,190,0.9)']]) {
+        ctx.fillStyle = c; ctx.beginPath();
+        ctx.moveTo(p.x - w * 0.5 * k, p.y);
+        ctx.quadraticCurveTo(p.x - w * 0.62 * k, p.y - h * 0.55 * k, p.x + fl, p.y - h * k);
+        ctx.quadraticCurveTo(p.x + w * 0.62 * k, p.y - h * 0.55 * k, p.x + w * 0.5 * k, p.y);
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    });
+  });
+  [0.35, 1.0, 1.7].forEach((t0, i) => drawBurst({ ...burstSpot(r, [0, 2, 5][i]), t0 }, e, f.colors, BURST_BALL));
+}
+const RAINBOW_BANDS = ['#ff3b3b', '#ff9f2e', '#ffe53b', '#4fe36b', '#3bb4ff', '#4a5cff', '#a04bff'];
+function drawRainbowFx(e) {
+  const k = Math.min(smooth(e / 0.7), 1 - smooth((e - SET_T + 0.8) / 0.8));
+  if (k <= 0) return;
+  ctx.lineCap = 'round';
+  RAINBOW_BANDS.forEach((c, j) => {
+    const pts = [];
+    for (let a = -54; a <= 54; a += 3) { const [x, z] = polar(a, fenceDist(clamp(a, -45, 45)) + 36), q = project(x, 28 * Math.pow(Math.cos((a / 54) * Math.PI / 2), 0.7) - j * 1.5, z); if (q) pts.push(q); }
+    if (pts.length < 2) return;
+    ctx.globalAlpha = 0.5 * k; ctx.strokeStyle = c; ctx.lineWidth = Math.max(2, 1.6 * pts[pts.length >> 1].s);
+    ctx.beginPath(); pts.forEach((q, i) => ctx[i ? 'lineTo' : 'moveTo'](q.x, q.y)); ctx.stroke();
+  });
+  ctx.globalAlpha = 1;
+}
+function drawMeteorFx(e) {   // 위 하늘을 비스듬히 긋는 별똥별(화면 기준)
+  const W = view.w, H = Math.max(60, view.cy + view.panY), sp = Math.hypot(W, H) * 1.1;
+  ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+  for (let i = 0; i < 18; i++) {
+    const age = e - (i * 0.17 + hash01(i * 7.1) * 0.15);
+    if (age < 0 || age > 0.6) continue;
+    const x0 = W * (0.2 + 0.9 * hash01(i * 3.3)), y0 = H * (0.02 + 0.45 * hash01(i * 5.9)), hx = x0 - 0.86 * sp * age, hy = y0 + 0.5 * sp * age, tl = Math.min(age, 0.16) * sp;
+    let g = 'rgba(220,232,255,0.8)';   // 품질 0단계는 그라데이션 없이 한 색
+    if (quality.q.glow) { g = ctx.createLinearGradient(hx + 0.86 * tl, hy - 0.5 * tl, hx, hy); g.addColorStop(0, 'rgba(120,170,255,0)'); g.addColorStop(1, 'rgba(230,240,255,0.95)'); }
+    ctx.globalAlpha = clamp(1 - (age - 0.45) / 0.15, 0, 1); ctx.strokeStyle = g; ctx.lineWidth = Math.max(2, W * 0.003);
+    ctx.beginPath(); ctx.moveTo(hx + 0.86 * tl, hy - 0.5 * tl); ctx.lineTo(hx, hy); ctx.stroke();
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(hx, hy, Math.max(2, W * 0.003), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+}
+const NEON_RGB = ['255,61,240', '61,252,255', '120,255,80', '160,100,255'];
+function drawNeonFx(e) {   // 관중석 앞에서 하늘로 쏘는 네온 빛줄기 넷이 좌우로 훑는다
+  const k = Math.min(smooth(e / 0.3), 1 - smooth((e - SET_T + 0.5) / 0.5));
+  ctx.globalCompositeOperation = 'lighter';
+  [-38, -14, 14, 38].forEach((a, i) => {
+    const [x, z] = polar(a, fenceDist(a) + 4), p = project(x, 4, z);
+    if (!p) return;
+    const ang = -Math.PI / 2 + 0.6 * Math.sin(e * 2.4 + i * 1.7) + (a > 0 ? 0.15 : -0.15), L = view.h * 0.9, w = 0.06 * L;
+    const ex = p.x + Math.cos(ang) * L, ey = p.y + Math.sin(ang) * L, nx = -Math.sin(ang), ny = Math.cos(ang);
+    const g = ctx.createLinearGradient(p.x, p.y, ex, ey);
+    g.addColorStop(0, `rgba(${NEON_RGB[i]},${(0.7 * k).toFixed(3)})`); g.addColorStop(1, `rgba(${NEON_RGB[i]},0)`);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(p.x - nx * 2, p.y - ny * 2); ctx.lineTo(ex - nx * w, ey - ny * w); ctx.lineTo(ex + nx * w, ey + ny * w); ctx.lineTo(p.x + nx * 2, p.y + ny * 2); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = `rgba(${NEON_RGB[i]},${(0.9 * k).toFixed(3)})`; ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(3, 0.5 * p.s), 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.globalCompositeOperation = 'source-over';
+}
+function drawSnowFx(e) {   // 화면 전체에 눈이 내린다
+  const k = Math.min(smooth(e / 0.5), 1 - smooth((e - SET_T + 0.6) / 0.6)), W = view.w, H = view.h;
+  ctx.fillStyle = '#ffffff';
+  for (let i = 0, n = quality.q.glow ? 80 : 40; i < n; i++) {   // 품질 0단계는 눈송이 반
+    const sp = 0.16 + 0.12 * hash01(i * 2.7), y = ((hash01(i * 9.1) * 1.2 + e * sp) % 1.2) * H - 0.1 * H, x = (hash01(i * 4.3) * W + Math.sin(e * 1.6 + i) * 14 + W) % W;
+    ctx.globalAlpha = k * (0.55 + 0.4 * hash01(i * 5.5)); ctx.beginPath(); ctx.arc(x, y, (1.4 + 2.2 * hash01(i * 1.9)) * Math.max(1, W / 900), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawAuroraFx(e) {   // 하늘에 초록·보라 오로라 커튼이 일렁인다(화면 위쪽)
+  const k = Math.min(smooth(e / 0.8), 1 - smooth((e - SET_T + 0.8) / 0.8)), W = view.w, H = Math.max(60, view.cy + view.panY), step = quality.q.glow ? 6 : 14;   // 품질 0단계는 기둥을 넓혀 그라데이션 수를 줄인다
+  ctx.globalCompositeOperation = 'lighter';
+  [['80,255,170', 0.3, 0], ['150,110,255', 0.46, 2.1]].forEach(([c, y0, ph]) => {   // PC 타석 화면은 하늘이 위 점수 띠에 가려 관중석 윗부분까지 내린다
+    for (let x = 0; x < W; x += step) {
+      const yy = H * (y0 + 0.08 * Math.sin(x / W * 7 + e * 1.3 + ph)), hh = H * (0.34 + 0.1 * Math.sin(x / W * 13 + e * 2 + ph));
+      const g = ctx.createLinearGradient(0, yy, 0, yy + hh);
+      g.addColorStop(0, `rgba(${c},0)`); g.addColorStop(0.35, `rgba(${c},${(0.5 * k).toFixed(3)})`); g.addColorStop(1, `rgba(${c},0)`);
+      ctx.fillStyle = g; ctx.fillRect(x, yy, step, hh);
+    }
+  });
+  ctx.globalCompositeOperation = 'source-over';
+}
+const SET_DRAW = {
+  paw: (e, f, r) => BURSTS.forEach((_, i) => drawBurst(burstSpot(r, i), e, f.colors, i % 2 ? BURST_BALL : BURST_PAW)),
+  gold: (e, f, r) => BURSTS.forEach((_, i) => drawBurst(burstSpot(r, i), e, f.colors, BURST_BALL, true)),
+  lightning: drawLightningFx, flame: drawFlameFx, rainbow: drawRainbowFx, meteor: drawMeteorFx, neon: drawNeonFx, snow: drawSnowFx, aurora: drawAuroraFx,
+};
+// 세트 연출 소리(2026-12-07 사용자 '세트 14개 모두'): 폭죽 '팡'(금은 반짝이는 잔소리), 고양이는 관중석 '냥' 합창, 번개는 천둥 셋, 불은 불기둥 '훅', 겨울은 방울.
+// 무지개·우주·네온·펭귄은 그림만. 연출 시계가 정한 때를 지나는 장면에서 하나씩 내서, 장면이 끝나거나 건너뛰면(setClock이 null) 남은 소리는 안 난다.
+// 0.25초 넘게 지난 때는 건너뛴다(다른 탭에 다녀오면 한꺼번에 울리지 않게). 소리를 끈 사람은 Sound가 바로 돌아간다
+const setSoundCache = {};
+function setSoundsOf(id) {   // [연출 시계 초, 소리] 목록
+  if (setSoundCache[id]) return setSoundCache[id];
+  const fx = SET_FX[id]?.fx, ev = [];
+  if (fx === 'paw' || fx === 'gold') BURSTS.forEach(([t0]) => ev.push([t0, () => Sound.firework(0.8, fx === 'gold')]));
+  if (fx === 'flame') { FLAME_T.forEach((t) => ev.push([t, () => Sound.flame()])); [0.35, 1.0, 1.7].forEach((t) => ev.push([t, () => Sound.firework(0.7)])); }
+  if (fx === 'lightning') [[0.05, 1], [0.85, 0.4], [1.95, 0.7]].forEach(([t, k]) => ev.push([t, () => Sound.storm(k)]));
+  if (fx === 'snow') [0.3, 1.8].forEach((t) => ev.push([t, () => Sound.bells()]));
+  if (id === 'cat') ev.push([0.15, () => Sound.meowChorus()]);
+  return (setSoundCache[id] = ev);
+}
+let setSoundAt = null;   // { r, e }: 이 판 결과의 소리를 연출 시계 어디까지 냈는지
+function playSetSounds(s) {
+  const from = setSoundAt?.r === s.r ? setSoundAt.e : -Infinity;
+  if (s.e <= from) return;
+  setSoundAt = { r: s.r, e: s.e };
+  for (const id of s.r.sets) for (const [t, play] of setSoundsOf(id)) if (t > from && t <= s.e && t > s.e - 0.25) play();
+}
+
 // ===== 맞은 공 =====
 
 // 공이 화면 밖으로 나가지 않게 카메라를 따라 돌린다(전체를 평행 이동)
@@ -3253,6 +3538,7 @@ function drawDroppedBat(t) {
 // 주자를 따라갈 때는 주자 몸이 아니라 가는 베이스 쪽을 앞서 잡아서, 주자가 화면 안을 달려 베이스로 들어가는 모습이 보이게 한다.
 // 몸을 잡으면 화면 끝에 붙은 채 제자리에서 뛰는 것처럼 보였다(2026-11-02 사용자 '뒤에서 보니 안 달리는 느낌'). 앞서 잡는 거리는 화면 폭의 22%까지
 function cameraFocus(r, t) {
+  if (r.kind === 'hr' && celebrationOf(r.cel) && t < chaseFrom(r)) return { x: batSide() * (BATTER_X + batterShift()), y: 1.2, z: BATTER_Z };   // 세리머니 동안은 타자를 잡는다(공을 따라 화면을 밀지 않는다)
   const play = fieldPlay(r), run = r.hit && t > play.end + 0.3 ? runnerAt(r, t) : null;
   if (!run) return play.focus(t);
   const goal = (run.goals.find((q) => q.at > run.dist + 0.3) ?? run.goals[run.goals.length - 1]).p, dx = goal[0] - run.x, dz = goal[1] - run.z, d = Math.hypot(dx, dz);
@@ -3280,6 +3566,9 @@ function chaseLand(r) {
   return (r.chaseLand = land);
 }
 function chaseEnd(r) { return chaseLand(r) + CHASE.hold; }
+// 따라가기 시작하는 때. 홈런 세리머니를 입었으면 세리머니가 끝날 때까지 타석에 머문다(공이 떨어지는 때·결과가 뜨는 때는 그대로라 따라가는 길이만 준다)
+// 낮게 빨리 넘어간 홈런도 공을 따라가는 길이는 1.2초 남긴다(그러면 세리머니 끝은 안 보인다)
+function chaseFrom(r) { const c = r.kind === 'hr' ? celebrationOf(r.cel) : null; return c ? clamp(chaseLand(r) - 1.2, CHASE.start, CELEBRATE_AT + c.hold) : CHASE.start; }
 // 결과를 알리는 때(resultT): 함성·결과 제목·HIT·HOMERUN·아래 카드·위 점수판 불과 점수. 수비가 정하는 때(fieldPlay의 reveal, 2.6초 상한)이고,
 // 카메라가 공 뒤로 날아가는 타구는 공이 떨어지고 타석 시점으로 돌아올 때(chaseEnd)까지 기다린다(2026-11-05 사용자 결정. 전에는 2.6초에
 // 아래 카드·위 점수·함성이 공이 아직 날아가는 중에 먼저 나오고 HOMERUN·제목은 돌아온 뒤라 결과가 두 번에 나뉘었다). 이때 안타 함성만은
@@ -3291,14 +3580,15 @@ function revealOf(r) {
 function chaseTarget() {
   const g = game, r = g.outcome;
   if (g.state !== 'result' || g.replayed || g.replay != null || g.skipAt != null || !chaseable(r) || g.flightT > chaseEnd(r)) return null;   // 건너뛰면 타석 시점으로 끊는다
-  if (g.flightT < CHASE.start) return CAM_HOME;
+  const start = chaseFrom(r);
+  if (g.flightT < start) return CAM_HOME;
   const T = flightDuration(r);
   const b = flightPos(r, Math.min(g.flightT, T)), land = flightPos(r, T);
   const lx = land.x - CAM_HOME.x, lz = land.z - CAM_HOME.z, L = Math.hypot(lx, lz) || 1, dx = lx / L, dz = lz / L;
   const along = (p) => (p[0] - CAM_HOME.x) * dx + (p[1] - CAM_HOME.z) * dz;
   const stop = r.kind === 'hr' ? along(polar(r.spray, fenceDist(r.spray) - CHASE.hrStop)) : L - CHASE.flyStop;
-  const far = Math.min(stop, dz > 0.05 ? (CHASE.maxZ - CAM_HOME.z) / dz : 0), u = (g.flightT - CHASE.start) / Math.max(0.1, chaseLand(r) - CHASE.start);
-  const y = CAM_HOME.y + CHASE.lift * Math.max(0, b.y - CAM_HOME.y) * smooth((g.flightT - CHASE.start) / CHASE.rise), ab = along([b.x, b.z]), back = lerp(CHASE.backStart, CHASE.minBack, smooth(ab / L));
+  const far = Math.min(stop, dz > 0.05 ? (CHASE.maxZ - CAM_HOME.z) / dz : 0), u = (g.flightT - start) / Math.max(0.1, chaseLand(r) - start);
+  const y = CAM_HOME.y + CHASE.lift * Math.max(0, b.y - CAM_HOME.y) * smooth((g.flightT - start) / CHASE.rise), ab = along([b.x, b.z]), back = lerp(CHASE.backStart, CHASE.minBack, smooth(ab / L));
   const s = Math.max(0, Math.min(ab - back, far * Math.pow(clamp(u, 0, 1), CHASE.pace)));
   return { x: CAM_HOME.x + dx * s, y, z: CAM_HOME.z + dz * s };
 }
@@ -3791,7 +4081,9 @@ function addButton(r, label, style, onTap) {
   if (style === 'chip' || style === 'chipOn') {
     roundRect(r.x, r.y, r.w, r.h, r.h / 2);
     ctx.fillStyle = style === 'chipOn' ? '#ffffff' : 'rgba(255,255,255,0.12)'; ctx.fill();
-    text(label, r.x + r.w / 2, r.y + r.h / 2 + 1, { size: 15, color: style === 'chipOn' ? '#0b1424' : 'rgba(255,255,255,0.8)' });
+    ctx.font = font(15);
+    const size = Math.min(15, Math.floor(15 * (r.w - 8) / Math.max(1, ctx.measureText(label).width)));   // 좁은 칸(폰 상점 탭 '세리머니')은 칸에 맞게 줄인다
+    text(label, r.x + r.w / 2, r.y + r.h / 2 + 1, { size, color: style === 'chipOn' ? '#0b1424' : 'rgba(255,255,255,0.8)' });
   } else if (style === 'link') {
     text(label, r.x + r.w / 2, r.y + r.h / 2, { size: 14, weight: 600, color: 'rgba(255,255,255,0.72)' });
     ctx.font = font(14, 600);
@@ -5482,7 +5774,7 @@ function drawAccount() {
 // 판마다 점수의 1/100을 코인으로 받아 배트·헬멧·장갑·신발·유니폼·등번호·공 꼬리·타격음을 꾸민다(오늘의 10구 첫 판 2배는 오늘의 10구와 함께 없앴다)
 // (2026-10-29 사용자 결정). 코인과 물건은 로그인한 사람만 서버에 남고, 가격은 서버(worker/src/shop.js)가 정한다.
 // 물건 id·종류·가격은 core/catalog.js(랭킹 서버와 같이 쓴다)에 있고, 여기는 이름과 색·모양이다. 가격 0은 처음부터 가진 기본 물건이다
-const SLOT_NAMES = { bat: '배트', helmet: '헬멧', glove: '장갑', shoe: '신발', uniform: '유니폼', number: '등번호', trail: '공 꼬리', sound: '타격음' };
+const SLOT_NAMES = { bat: '배트', helmet: '헬멧', glove: '장갑', shoe: '신발', uniform: '유니폼', number: '등번호', trail: '공 꼬리', sound: '타격음', celebrate: '세리머니' };
 const SHOP_SLOTS = SLOTS.map((slot) => [slot, SLOT_NAMES[slot]]);
 const ITEM_LOOKS = {
   'bat-wood': { name: '원목', colors: { bat: '#c8955a', batEnd: '#8a5e32' } },
@@ -5614,6 +5906,17 @@ const ITEM_LOOKS = {
   'trail-gift': { name: '선물 상자' },
   'sound-jingle': { name: "징글벨 '찰랑'" },
   'trail-sleigh': { name: '산타 썰매' },
+  // 2026-11-23 홈런 세리머니(sim/celebrate.js). 홈런을 치면 타석에서 하고 베이스를 돈다
+  'celebrate-none': { name: '없음' },
+  'celebrate-batflip': { name: '빠던' },
+  'celebrate-skyflip': { name: '하늘 빠던' },
+  'celebrate-shoulder': { name: '배트 메고 걷기' },
+  'celebrate-banzai': { name: '만세' },
+  'celebrate-point': { name: '예고 홈런' },
+  'celebrate-heart': { name: '손 하트' },
+  'celebrate-bow': { name: '꾸벅 인사' },
+  'celebrate-dance': { name: '춤' },
+  'celebrate-flip': { name: '공중제비' },
 };
 const SHOP_ITEMS = ITEMS.map((it) => ({ ...it, ...ITEM_LOOKS[it.id] }));
 const shopItem = (id) => SHOP_ITEMS.find((i) => i.id === id) ?? null;
@@ -6460,6 +6763,8 @@ const PREVIEW_ZOOM = {
   shoe: (k) => [V.add(k.feet.l, [-0.25, 0.2, 0]), V.add(k.feet.l, [0.3, -0.1, 0]), V.add(k.feet.r, [-0.25, 0.2, 0]), V.add(k.feet.r, [0.3, -0.1, 0])],
   // 유니폼은 헬멧부터 발까지(위로 솟은 방망이 끝은 빼서 몸이 크게 보인다. 2026-11-03 금장·네온 무늬를 보이려고 더함)
   uniform: (k) => [V.add(k.head, [0, 0.2, 0]), k.hand, V.add(k.feet.l, [0, -0.08, 0]), V.add(k.feet.r, [0, -0.08, 0]), V.add(k.knees.l, [-0.15, 0, 0]), V.add(k.knees.r, [0.15, 0, 0])],
+  // 세리머니는 두 팔을 든 높이부터 발까지, 옆으로는 빠던 배트가 떨어지는 1루 쪽까지(2026-11-23)
+  celebrate: (k) => [V.add(k.head, [-0.8, 0.75, 0]), V.add(k.head, [3.1, 0.75, 0]), V.add(k.feet.l, [0, -0.06, 0]), V.add(k.feet.r, [0, -0.06, 0])],
 };
 // 로켓 부츠·번개 운동화는 뛸 때 효과가 나서 신발 탭 미리 보기는 옆에서 본 제자리 전력 질주(허리 아래를 크게)로 보여 준다.
 // 오른쪽으로 곧게 뛰는 길을 한 번 만들어 두고, 최고 빠르기에서 두 걸음 주기를 되풀이하며 몸을 늘 같은 자리로 옮겨 그린다
@@ -6488,9 +6793,9 @@ function drawBatDemoBall(d) {   // 미리 보기 상자 안(타자와 같은 변
   ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2, BALL_R * p.s), 0, Math.PI * 2); ctx.fillStyle = '#ffffff'; ctx.fill();
 }
 function drawShopPreview(box) {
-  const sh = game.shop, runDemo = sh.tab === 'shoe' && RUN_SHOE_FX.includes(fxOf(currentLook().shoe)), demo = sh.tab === 'bat' ? batDemoAt(sh) : null;
-  const k = runDemo ? demoRunSkeleton() : batterSkeleton(sh.tab === 'number' ? SWING_TIME * 2 : demo?.tau ?? null);
-  const frameK = demo ? batterSkeleton(null) : k, zoom = runDemo ? null : PREVIEW_ZOOM[sh.tab];   // 배트 탭 틀은 준비 자세로 잰다(휘두르는 동안 틀이 흔들리지 않게)
+  const sh = game.shop, runDemo = sh.tab === 'shoe' && RUN_SHOE_FX.includes(fxOf(currentLook().shoe)), demo = sh.tab === 'bat' ? batDemoAt(sh) : null, cel = sh.tab === 'celebrate' ? celebrateDemoAt(sh) : null;
+  const k = runDemo ? demoRunSkeleton() : cel ? cel.k : batterSkeleton(sh.tab === 'number' ? SWING_TIME * 2 : demo?.tau ?? null);
+  const frameK = demo || cel ? batterSkeleton(null) : k, zoom = runDemo ? null : PREVIEW_ZOOM[sh.tab];   // 배트·세리머니 칸 틀은 준비 자세로 잰다(움직이는 동안 틀이 흔들리지 않게)
   roundRect(box.x, box.y, box.w, box.h, 14);
   const g = ctx.createLinearGradient(0, box.y, 0, box.y + box.h);
   g.addColorStop(0, 'rgba(20,40,70,0.9)'); g.addColorStop(0.62, 'rgba(26,74,48,0.9)'); g.addColorStop(1, 'rgba(120,86,52,0.9)');
@@ -6518,10 +6823,9 @@ function drawShopPreview(box) {
   roundRect(box.x, box.y, box.w, box.h, 14); ctx.clip();
   if (zoom) { ctx.translate(box.x + box.w / 2, box.y + box.h / 2); ctx.scale(sc, sc); ctx.translate(-(minX + maxX) / 2, -(minY + maxY) / 2); }
   else { ctx.translate(box.x + box.w * (sh.tab === 'trail' ? 0.3 : 0.5), box.y + box.h * 0.05); ctx.scale(sc, sc); ctx.translate(-(minX + maxX) / 2, -minY); }
-  drawFigureShadow(k);
   const C = batterColors();
-  if (demo) drawBatDemoBall(demo);
-  drawBatterFigure(k, (name) => C[name], 0);
+  if (cel?.c) drawCelebrationFigure(cel.c, cel.u, k);
+  else { drawFigureShadow(k); if (demo) drawBatDemoBall(demo); drawBatterFigure(k, (name) => C[name], 0); }
   if (demo && demo.tau != null) {   // 효과 배트로 맞힌 순간 효과(게임과 같은 자리·같은 함수)
     const fx = fxOf(currentLook().bat), c = project(HIT_SPOT.x, HIT_SPOT.y, HIT_SPOT.z);
     if (c && BAT_BURSTS[fx]) drawBatBurst({ fx, t: demo.tau, seed: 7 }, c, demo.tau);
@@ -6541,6 +6845,13 @@ function drawShopPreview(box) {
     }
   }
 }
+// 세트 진행(2026-12-07 사용자 '세트 14개 모두'): 고른 물건이 든 세트를 아래 안내 줄 끝에 '고양이 세트 3/4'(가진 수)로, 다 입었으면 '완성'으로 붙인다.
+// 물건이 세트 둘에 들면 많이 가진 쪽. 미리 보기 위에 띠로 얹으면 확대한 헬멧·무늬를 가려서 줄에 둔다
+function setProgress(it) {
+  const s = it && SETS.filter((x) => x.items.includes(it.id)).map((x) => ({ set: x, have: x.items.filter(owns).length })).sort((a, b) => b.have - a.have)[0];
+  return s ? { ...s, name: SET_FX[s.set.id]?.name ?? '', done: setsOf(wallet.look).some((x) => x.id === s.set.id) } : null;
+}
+const setTail = (it) => { const p = setProgress(it); return !p ? '' : p.done ? ` · ${p.name} 세트 완성` : ` · ${p.name} 세트 ${p.have}/${p.set.items.length}`; };
 
 function drawShop() {
   dim(0.86);
@@ -6556,7 +6867,7 @@ function drawShop() {
     addButton(r, i ? '내 물건' : '상점', sh.view === v ? 'chipOn' : 'chip', () => { sh.view = v; sh.sel = null; });
   });
   y += 34 + (m ? 10 : 14);
-  const tcols = m ? 4 : 8, tw = (W - (tcols - 1) * 6) / tcols, th = m ? 30 : 34;
+  const tcols = m ? 5 : 9, tw = (W - (tcols - 1) * 6) / tcols, th = m ? 30 : 34;   // 종류 9개(2026-11-23 세리머니)가 PC 한 줄·폰 두 줄에 든다
   // 폰은 물건 칸이 한 줄에 셋(2026-10-30 물건이 늘어 가장 많은 배트가 12개). 미리 보기 칸 높이는 물건이 가장 많은 탭도
   // 닫기 버튼까지 화면에 들어가게 남는 높이로 정한다(탭마다 칸 높이가 바뀌지 않게). 키가 작은 폰(640px)에서도 들어간다
   // 2026-11-10 배트·헬멧이 17·16개가 되어 폰에서 여섯째 줄이 생겼다. 미리 보기 높이는 전처럼 다섯 줄(PC 넷)로 잡고, 그보다 많은 탭이 화면에 다 안 들어가면
@@ -6592,7 +6903,7 @@ function drawShop() {
 // 아래 버튼: 고른 물건에 따라 로그인 / 사기 / 착용하기 / 착용 중 / 등번호 달기. 상점 탭에서 기본이 아닌 물건을 고르면 오른쪽에 [선물하기](2026-11-10).
 // 랭킹에서 고른 사람에게 보낼 물건을 고르는 중이면(sh.giftTo) [선물하기 · 값]과 취소(입은 모습 창으로)
 function drawShopAction(y) {
-  const m = view.mobile, cx = view.w / 2, sh = game.shop, sel = shopItem(sh.sel), bw = m ? view.w - 64 : 320, note = (s) => text(s, cx, y + 10, { size: m ? 12 : 14, weight: 600, color: 'rgba(255,255,255,0.7)' });
+  const m = view.mobile, cx = view.w / 2, sh = game.shop, sel = shopItem(sh.sel), bw = m ? view.w - 64 : 320, note = (s) => { const b = m ? 12 : 14; ctx.font = font(b, 600); text(s, cx, y + 10, { size: Math.min(b, Math.floor(b * (view.w - 24) / Math.max(1, ctx.measureText(s).width))), weight: 600, color: 'rgba(255,255,255,0.7)' }); };   // 폭을 넘으면 줄인다(세트 진행을 붙인 긴 줄)
   const btn = { x: cx - bw / 2, y: y + 24, w: bw, h: 46 }, to = sh.giftTo;
   const canGift = !to && loggedIn() && sh.view === 'shop' && giftable(sel) && saleNow(sel) === 'on', gw = m ? 100 : 110, main = canGift ? { ...btn, w: bw - gw - 8 } : btn;
   let showNo = false;
@@ -6608,11 +6919,11 @@ function drawShopAction(y) {
   } else if (!sel) note(sh.view === 'shop' ? '고르면 위에서 미리 입어 봐요 · 코인은 점수의 1/100' : '가진 물건을 골라 입어요');
   else if (!owns(sel.id) && saleNow(sel) !== 'on') {   // 겨울 한정: 기간 전에는 미리 입어 보기만 한다
     const soon = saleNow(sel) === 'soon';
-    note(soon ? `${sel.name} · 겨울 한정 · ${saleUntil(sel)}` : `${sel.name} · 판매가 끝났어요`);
+    note(soon ? `${sel.name} · 겨울 한정 · ${saleUntil(sel)}${setTail(sel)}` : `${sel.name} · 판매가 끝났어요`);
     addButton(main, soon ? `${saleFrom(sel)} 살 수 있어요` : '판매가 끝났어요', 'secondary', () => toast(soon ? `${saleFrom(sel)} 살 수 있어요` : '판매가 끝났어요'));
   } else if (!owns(sel.id)) {
     const can = (wallet.coins ?? 0) >= sel.price;
-    note(can ? `${sel.name} · ${sel.price.toLocaleString()}코인${sel.sale ? ` · ${saleUntil(sel)}` : ''}` : `코인이 ${(sel.price - (wallet.coins ?? 0)).toLocaleString()}개 모자라요`);
+    note((can ? `${sel.name} · ${sel.price.toLocaleString()}코인${sel.sale ? ` · ${saleUntil(sel)}` : ''}` : `코인이 ${(sel.price - (wallet.coins ?? 0)).toLocaleString()}개 모자라요`) + setTail(sel));
     addButton(main, can ? `사기 · ${sel.price.toLocaleString()}코인` : '코인이 모자라요', can ? 'primary' : 'secondary', () => (can ? buyItem(sel) : toast('판을 더 쳐서 코인을 모아 보세요')));
   } else if (sel.id === 'number-on') {   // 번호 입력칸 + 달기
     showNo = true;
@@ -6624,8 +6935,8 @@ function drawShopAction(y) {
       if (noInput.value === '' || !Number.isInteger(n) || n < 0 || n > 99) { toast('0~99 사이 번호를 골라 주세요'); return; }
       noInput.blur(); equipItem(sel, n);
     });
-  } else if (wearing(sel)) { note(`${sel.name} · 착용 중`); addButton(main, '착용 중', 'secondary', () => {}); }
-  else { note(sel.price ? `${sel.name} · 보유` : `${sel.name} · 기본`); addButton(main, '착용하기', 'primary', () => equipItem(sel)); }
+  } else if (wearing(sel)) { note(`${sel.name} · 착용 중${setTail(sel)}`); addButton(main, '착용 중', 'secondary', () => {}); }
+  else { note((sel.price ? `${sel.name} · 보유` : `${sel.name} · 기본`) + setTail(sel)); addButton(main, '착용하기', 'primary', () => equipItem(sel)); }
   if (canGift) addButton({ x: btn.x + bw - gw, y: btn.y, w: gw, h: 46 }, '선물하기', 'secondary', () => startGift(sel));
   if (!showNo && noInput.style.display !== 'none') noInput.style.display = 'none';
   addButton({ x: cx - 70, y: btn.y + 54, w: 140, h: 36 }, to ? '취소' : '닫기', 'link', () => { noInput.blur(); if (to) closeGiftShop(); else goTitle(); });
@@ -6970,6 +7281,10 @@ function drawDuelCard(d, cx, y) {
 // 새 소식 띠에 NEW(2026-11-05 전에는 빨간 점. 시작 화면은 그대로, 창을 띄우지 않는다). 읽은 기록은 이 브라우저에 마지막으로 본 소식 id(walkoff.newsSeen).
 // 처음 온 사람(이 기기에 친 기록이 없음)은 열 때 모두 읽은 것으로 적어 점을 띄우지 않는다. 쳐 본 사람은 첫 소식부터 점이 뜬다
 const NEWS = [   // id는 시간 순으로 커지는 글자(같은 날 줄을 더하면 끝 글자를 올려 읽은 사람에게도 NEW를 다시 띄운다), label은 화면 머리
+  { id: '2026-12-08', label: '12/8', items: [
+    '홈런 세리머니가 생겼어요. 상점 새 칸에서 빠던, 하늘 빠던, 손 하트, 공중제비까지 아홉 가지 가운데 하나를 입고 홈런을 치면, 공이 날아가는 동안 타석에서 세리머니를 하고 베이스를 돌아요. 카메라가 세리머니를 끝까지 보여 주지만 HOMERUN이 뜨는 때는 그대로라 기다리는 시간은 늘지 않아요.',
+    '같은 결의 물건을 다 갖춰 입고 홈런을 치면 관중석 하늘에 세트 연출이 나와요. 고양이 세트는 발자국 폭죽에 관중석 \'냥\' 합창까지 들리고, 번개 세트는 천둥이 치고, 겨울 세트는 눈이 내려요. 상점에서 물건을 고르면 \'고양이 세트 3/4\'처럼 몇 개가 남았는지 보여 드려요.',
+  ] },
   { id: '2026-11-30b', label: '11/30', items: [
     '서버 기록을 맡긴 Cloudflare가 12월 1일부터 기록을 7일 동안 두기로 해서, 개인정보 처리방침에 적은 서버 로그 보관 기간도 3일에서 7일로 고쳤어요. 남기는 건 지금처럼 오류와 점수가 어긋난 판뿐이에요.',
     '12월 14일 월요일부터 이번 주 편 가르기를 해요. 주마다 팥붕 vs 슈붕 같은 주제가 하나씩 나오고, 고른 편끼리 10구 점수 평균으로 겨뤄요. 고른 편은 새로 받는 정보라 개인정보 처리방침에 미리 적어 뒀어요.',
@@ -7768,6 +8083,8 @@ function swing(eventTime, input = 'key', at = null) {
   const aim = game.aim ? aimFrom(at ?? aimCursor(), p) : null;
   if (aim) game.aims[game.i] = aim;
   const r = judgeSwing(p, dtMs, settings.bats, aim);
+  if (r.kind === 'hr' && celebrationOf(currentLook().celebrate)) r.cel = currentLook().celebrate;   // 홈런 세리머니(주루 계획·카메라·그림이 읽는다)
+  if (r.kind === 'hr') { const sets = setsOf(currentLook()).map((x) => x.id); if (sets.length) r.sets = sets; }   // 다 갖춘 세트의 홈런 연출(drawSetFx)
   trackSwing(game.aim ? 'aim' : game.mode, input, r);   // 스윙 결과 수는 10구(지금 조작의 기준선)·조준만, 다른 모드는 처음 온 기기의 첫 스윙만 센다(infra/stats.js)
   if (game.mode === 'challenge') addStreak(game.results, game.i, r);   // 연속 홈런·연속 안타 보너스 중 큰 쪽 하나(서버 다시 돌리기와 같은 core 함수)
   game.swingAim = swingAim(p, r, aim);   // 그림에서 배트가 지나는 자리(판정은 그대로, 조준 판은 겨눈 자리)
@@ -8263,7 +8580,9 @@ function drawScreen(time) {
   const tb = game.replay ?? bt;
   const tau = game.swingAt != null && playing && (game.replay == null || tb >= game.swingAt) ? Math.max(0, tb - game.swingAt) : null;
   // 친 타자는 방망이를 내려놓고 뛴다(타석을 비우니 뒤의 수비도 보인다. 전에는 타자를 흐리게 했다). 아니면 준비 동작과 함께 타석에
-  if (run) { drawDroppedBat(game.flightT); if (!farRun) drawRunner(run); lastBatKeys = null; }
+  const cel = celebratingNow();
+  if (cel) drawCelebration(cel, tau);
+  else if (run) { if (game.outcome.cel) drawCelebrateBat(game.flightT); else drawDroppedBat(game.flightT); if (!farRun) drawRunner(run); lastBatKeys = null; }
   else drawBatter(tau, playing ? batterPre(tb, p, time) : { idle: time, load: 0 }, tau != null ? game.swingAim : null, playing ? batterReact(tb, tau) : null);
   // 1루 간발: 판정한 순간부터 1.4초 동안 베이스 위에 세이프/아웃
   if (hasBattedBall() && game.replay == null) for (const c of fieldPlay(r).calls) {
@@ -8289,6 +8608,7 @@ function drawScreen(time) {
     const h = game.swingAim?.hit ?? [HIT_SPOT.x, HIT_SPOT.y, HIT_SPOT.z], c = project(h[0], h[1], h[2]);
     if (c) drawBatBurst(game.burst, c, game.burst.t);
   }
+  drawSetFlash();
   ctx.restore();
 
   if (game.state === 'title') { drawTitle(time); drawToast(); return; }

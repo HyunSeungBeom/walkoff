@@ -86,7 +86,7 @@ function runState(r, t) {
   if (after && t >= after.t0) return afterState(after, t - after.t0);   // 1루로 돌아오거나 더그아웃으로 걸어간다
   const tt = Math.max(0, t - t0 - plan.delay), st = routeState(plan.route, plan.track, plan.gait, tt);
   const drawShift = port.batSide() * port.batterShift() * clamp(1 - st.dist / 8, 0, 1);   // 폰은 타자를 화면 안으로 당겨 그려서, 주자도 처음 8m 동안 그만큼 옮겨 그린다
-  const run = { ...st, goals: plan.goals, drawShift, lookFoul: ((r.kind === 'out' && r.type === 'ground') || r.infield) && st.dist > 27, top: plan.gait.top };
+  const run = { ...st, goals: plan.goals, drawShift, lookFoul: ((r.kind === 'out' && r.type === 'ground') || r.infield) && st.dist > 27, top: plan.gait.top, carry: plan.carry };
   const hf = plan.dive;
   if (hf && tt >= hf.t0) {   // 1루 머리부터 슬라이딩: 엎드리는 정도(u), 달리던 자세에서 섞는 정도(blend), 일어나는 정도(up), 멈춘 뒤 시간(rest)
     const tau = tt - hf.t0, m = headFirstAt(hf, tau), x = hf.from[0] + hf.dir[0] * m.d, z = hf.from[1] + hf.dir[1] * m.d;
