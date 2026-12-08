@@ -6750,7 +6750,7 @@ test.describe('이번 주 편 가르기(2026-11-30)', () => {
     await sideCard(page);
     await page.keyboard.press('Space');   // 다시 하기를 누르려던 스페이스는 '나중에'(편이 골라지지 않는다)
     await page.waitForFunction(() => walkoff.game.state === 'over');
-    expect(await labels(page)).toContain(PICK_LINE);
+    await expect.poll(() => labels(page)).toContain(PICK_LINE);   // 단추 목록은 다음 그림에서 바뀐다(2026-12-08 CI에서 바로 읽어 두 번 실패)
     await endOne(page);
     await page.waitForTimeout(1500);
     expect(await page.evaluate(() => walkoff.game.state)).toBe('over');
