@@ -10,4 +10,5 @@ export const onBack = (fn) => { try { return graniteEvent.addEventListener('back
 export const closeApp = () => { closeView().catch(() => {}); };
 export const haptic = (type) => { Device.triggerHaptic({ type }).catch(() => {}); return true; };
 export const shareMessage = (message) => Share.sendMessage({ message }).then(() => true, () => false);
+export const shareLink = (path) => Share.createLink({ path }).catch(() => null);
 export const anonAuthCode = () => User.createAnonymousKeyAuthCode().then((r) => r?.code ?? null, () => null);

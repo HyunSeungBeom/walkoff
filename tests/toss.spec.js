@@ -35,6 +35,88 @@ test('토스판 묶음: 판 번호는 toss-<커밋>이고, 옛 주소 옮기기�
   expect(errors).toEqual([]);
 });
 
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, authorization', 'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS' };
+// 토스판을 연다. insets는 토스 안전 영역(시험 다리가 돌려줌), 닉네임·팀을 정해 둔 쳐 본 사람
+async function openToss(page, { insets = {}, values = {} } = {}) {
+  await page.addInitScript(({ insets, values }) => {
+    window.__toss = { calls: [], insets: { top: 0, bottom: 0, left: 0, right: 0, ...insets }, backs: [], areas: [] };
+    for (const [k, v] of Object.entries({ menuSeen: '1', nick: '토스타자', played: '1', ...values })) localStorage.setItem(`walkoff.${k}`, v);
+  }, { insets, values });
+  await page.goto(`${LOCAL}${dir}/index.html?seed=42`);
+  await page.waitForFunction(() => !!window.walkoff);
+}
+const tap = (page, label) => page.evaluate((label) => walkoff.ui.buttons.find((b) => b.label === label).onTap(), label);
+const labels = (page) => page.evaluate(() => walkoff.ui.buttons.map((b) => b.label));
+
+test('토스판 로그인: 카카오 대신 만 14세 단추가 있고, 누르기 전에는 토스 코드를 부르지 않으며, 누르면 화면을 떠나지 않고 /auth/toss로 로그인 표를 받는다', async ({ page }) => {
+  const sent = [];
+  await page.route(`${API}/auth/toss`, (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: JSON.stringify({ ok: true, login: 'toss-session', playerId: 'toss-player-0001' }) });
+  });
+  await openToss(page, { values: { playerId: 'device-0001x' } });
+  await page.evaluate(() => walkoff.openAccount());
+  await expect.poll(() => labels(page)).toContain('만 14세 이상이에요 · 로그인');
+  expect(await labels(page)).not.toContain('카카오로 로그인');
+  expect(await page.evaluate(() => window.__toss.calls)).toEqual([]);   // 계정 화면을 열기만 해서는 식별값을 받지 않는다(처리방침 9절)
+  const url = page.url();
+  await tap(page, '만 14세 이상이에요 · 로그인');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('walkoff.session'))).toBe('toss-session');
+  expect(await page.evaluate(() => ({ calls: window.__toss.calls, in: walkoff.loggedIn() }))).toEqual({ calls: [['anonAuthCode']], in: true });
+  expect(sent).toEqual([{ code: 'fake-code', pid: 'device-0001x' }]);
+  expect(page.url()).toBe(url);   // 카카오 로그인 화면으로 가지 않는다
+});
+
+test('토스판 화면 가장자리: 캔버스는 안전 영역과 위쪽 토스 닫기 단추 줄(56px) 안쪽에 있고, 누른 자리는 그만큼 옮겨 맞는 단추가 눌린다', async ({ page }) => {
+  await openToss(page, { insets: { top: 47, bottom: 34, left: 0, right: 0 } });
+  const box = await page.locator('#game').boundingBox(), size = page.viewportSize();
+  expect(box).toEqual({ x: 0, y: 103, width: size.width, height: size.height - 103 - 34 });
+  expect(await page.evaluate(() => [walkoff.view.w, walkoff.view.h])).toEqual([box.width, box.height]);
+  await page.evaluate(() => walkoff.openMenu());
+  await expect.poll(() => labels(page)).toContain('새 소식');
+  const r = await page.evaluate(() => walkoff.ui.buttons.find((b) => b.label === '새 소식').r);
+  await page.mouse.click(r.x + r.w / 2, box.y + r.y + r.h / 2);
+  await expect.poll(() => page.evaluate(() => walkoff.game.state)).toBe('news');
+  await page.evaluate(() => window.__toss.setInsets({ top: 20, bottom: 0 }));   // 안전 영역이 바뀌면 다시 잡는다
+  expect((await page.locator('#game').boundingBox()).y).toBe(76);
+});
+
+test('토스판 뒤로 가기: 한 화면씩 뒤로 가고, 시작 화면에서는 나가기 확인을 띄워 계속하기면 남고 나가기면 미니앱을 닫는다', async ({ page }) => {
+  await openToss(page);
+  await page.evaluate(() => walkoff.openMenu());
+  await page.evaluate(() => window.__toss.back());
+  expect(await page.evaluate(() => walkoff.game.state)).toBe('title');
+  await page.evaluate(() => window.__toss.back());
+  await expect.poll(() => labels(page)).toEqual(['계속하기', '나가기']);   // 뒤의 시작 화면 단추는 눌리지 않는다
+  await page.mouse.click(5, 5);   // 빈 곳을 눌러도 판이 시작되지 않는다
+  expect(await page.evaluate(() => walkoff.game.state)).toBe('title');
+  await tap(page, '계속하기');
+  await expect.poll(() => labels(page)).not.toContain('나가기');
+  await page.evaluate(() => window.__toss.back());
+  await expect.poll(() => labels(page)).toContain('나가기');
+  await tap(page, '나가기');
+  expect(await page.evaluate(() => window.__toss.calls)).toEqual([['closeApp']]);
+});
+
+test('토스판 바깥 링크: 메뉴에 패들렛 의견 띠가 없고, 처리방침은 새 창 없이 묶음 안 privacy.html로 가서 돌아오기 링크가 게임을 연다', async ({ page, context }) => {
+  await openToss(page);
+  await page.evaluate(() => walkoff.openMenu());
+  await expect.poll(() => labels(page)).toContain('새 소식');
+  expect(await labels(page)).not.toContain('의견 보내기');
+  expect(await page.evaluate(() => walkoff.ui.buttons.some((b) => b.href && !b.href.startsWith('privacy.html')))).toBe(false);
+  await page.evaluate(() => walkoff.openAccount());
+  await expect.poll(() => page.evaluate(() => walkoff.ui.buttons.some((b) => b.href === 'privacy.html'))).toBe(true);
+  const pages = context.pages().length;
+  const r = await page.evaluate(() => walkoff.ui.buttons.find((b) => b.href === 'privacy.html').r), box = await page.locator('#game').boundingBox();
+  await page.mouse.click(box.x + r.x + r.w / 2, box.y + r.y + r.h / 2);
+  await page.waitForURL(`${LOCAL}${dir}/privacy.html`);
+  expect(context.pages().length).toBe(pages);
+  await page.getByText('walkoff로 돌아가기').click();
+  await page.waitForFunction(() => !!window.walkoff);
+  expect(new URL(page.url()).pathname).toBe(`/${dir}/index.html`);
+});
+
 test('토스판 진동: 웹판 PC·아이폰에서 숨긴 메뉴 진동 줄이 토스판에는 늘 보이고, 켜면 navigator.vibrate 대신 토스 진동(탭)을 부른다', async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem('walkoff.vibrate', 'false'); localStorage.setItem('walkoff.menuSeen', '1'); });
   await page.goto(`${LOCAL}${dir}/index.html?seed=42`);

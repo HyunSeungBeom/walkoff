@@ -249,7 +249,7 @@ test('토스 다리 세 판(웹·토스·시험)이 같은 이름을 같은 순�
   const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
   const names = (src) => [...src.matchAll(/^export const (\w+) =/gm)].map((m) => m[1]);
   const web = read('js', 'infra', 'toss.js'), real = read('toss', 'adapter.js'), fake = read('toss', 'fake.js');
-  expect(names(web)).toEqual(['TOSS', 'safeArea', 'onSafeArea', 'onBack', 'closeApp', 'haptic', 'shareMessage', 'anonAuthCode']);
+  expect(names(web)).toEqual(['TOSS', 'safeArea', 'onSafeArea', 'onBack', 'closeApp', 'haptic', 'shareMessage', 'shareLink', 'anonAuthCode']);
   expect(names(real)).toEqual(names(web));
   expect(names(fake)).toEqual(names(web));
   expect([web, real, fake].map((s) => /^export const TOSS = (true|false);$/m.exec(s)?.[1])).toEqual(['false', 'true', 'true']);

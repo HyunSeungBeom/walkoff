@@ -33,7 +33,8 @@ import { game, settings } from './game/state.js';
 import { cleanNick, duelCode, duelEntry, duelLog, parseDuel } from './game/duel.js';
 import { parseRival, RIVAL_FROM, rivalOpen, rivalRecord, rivalText } from './game/rival.js';
 import { api, auth, fetchRanking, fetchRival, loggedIn, postScenario, postScore, postSide, RANKING_API } from './infra/api.js';
-import { goKakaoLogin, readLoginReturn } from './infra/auth.js';
+import { goKakaoLogin, readLoginReturn, tossLogin } from './infra/auth.js';
+import { TOSS, safeArea, onSafeArea, onBack, closeApp, shareMessage, shareLink } from './infra/toss.js';
 import { onSeedExpired, prefetchSeed, SEED_WAIT_MS, seedTicket, takeSeedTicket, urlSeed, urlStyle } from './infra/seeds.js';
 import { canShareFiles, canShareSheet, copyText, pngFile, shareSheet } from './infra/share.js';
 import { Sound } from './infra/sound.js';
@@ -57,7 +58,7 @@ const walkoffTime = (r) => walkoffTimeIn(r, game.scnBefore);
 // 카메라는 홈플레이트 뒤 3.2m, 눈높이 1.4m에서 투수 쪽을 본다. 멀수록 f / 거리만큼 작게 그린다
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const view = { w: 0, h: 0, dpr: 1, f: 0, cx: 0, cy: 0, panX: 0, panY: 0, mobile: false, shake: 0 };
+const view = { w: 0, h: 0, dpr: 1, f: 0, cx: 0, cy: 0, panX: 0, panY: 0, mobile: false, shake: 0, offX: 0, offY: 0 };   // offX·offY: 화면에서 캔버스까지(토스판만, resize)
 const cam = { x: 0, y: 1.4, z: -3.2 };
 // 홈런·큰 뜬공 때 공 뒤로 날아가는 카메라(2026-11-02 사용자 결정, 시안은 인프라 세션 walkoff-chasecam-proto). 방향은 늘 가운데 담장 쪽(회전 없음)이고
 // 자리(cam)만 움직인다. project가 회전 없는 핀홀이라 3D로 그리는 것은 모두 따라온다. CAM_HOME은 타석 시점(처음 자리)
@@ -66,9 +67,15 @@ const camOffset = () => Math.max(cam.z - CAM_HOME.z, Math.abs(cam.x - CAM_HOME.x
 const camMoved = () => camOffset() > 0.3;
 const FONT = "-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif";
 const font = (size, weight = 700) => `${weight} ${Math.round(size)}px ${FONT}`;
+// 토스판(2026-12-07)은 캔버스를 안전 영역(상태 막대·노치·홈 막대) 안쪽으로 줄이고, 위에 토스 닫기 단추 줄을 더 비운다.
+// 닫기 단추는 안전 영역 안쪽 오른쪽 위(top + 5~10px)에 놓이고 게임 단추가 겹치면 심사에서 반려된다(토스 Safe Area 문서). 비운 곳은 페이지 바탕색이다
+const TOSS_BAR = 56;
 function resize() {
   view.dpr = Math.min(window.devicePixelRatio || 1, quality.q.dpr);   // 그리기 배율은 품질 단계(맨 위 2배)까지
-  view.w = window.innerWidth; view.h = window.innerHeight;
+  const a = TOSS ? safeArea() : null;
+  view.offX = a ? a.left : 0; view.offY = a ? a.top + TOSS_BAR : 0;
+  view.w = window.innerWidth - (a ? a.left + a.right : 0); view.h = window.innerHeight - view.offY - (a ? a.bottom : 0);
+  if (a) Object.assign(canvas.style, { left: `${view.offX}px`, top: `${view.offY}px`, right: 'auto', bottom: 'auto', width: `${view.w}px`, height: `${view.h}px` });
   canvas.width = Math.round(view.w * view.dpr); canvas.height = Math.round(view.h * view.dpr);
   view.mobile = view.w < 640;
   view.f = Math.min(1.45 * view.h, (view.mobile ? MOBILE_FOV_W : 2.3) * view.w);
@@ -4258,7 +4265,8 @@ const emojiLine = (codes) => codes.split('').map((c) => SHARE_EMOJI[c]).join('')
 // 공유 글. 첫 줄에 모드를 적고, 마지막 줄은 늘 게임 주소다. 10구 끝 화면 공유는 도전장(dare, dareOf)이라 그 공을 칠 수 있는 주소가 마지막 줄이고,
 // 도전장 판의 되갚기는 받은 도전장 점수와 견준 줄을 더한다(2026-11-16). 도전장 글에는 공마다 결과(이모지 줄)를 싣지 않는다: 같은 공 40개를 받는 사람이
 // 몇 번째 공이 볼이고 몇 번째가 칠 만한지 미리 알게 된다(2026-11-18 사용자). 받은 사람의 게임 안 도전장 줄(drawDuelCard·drawDuelStrip)은 그대로
-function shareText(s, mode = 'challenge', dare = null) {
+// url은 도전장이 아닐 때 적는 게임 주소(토스판은 토스 안에서 열리는 링크, shareResult)
+function shareText(s, mode = 'challenge', dare = null, url = SHARE_URL) {
   const bats = s.bats === 'L' ? '좌타' : '우타';
   if (mode === 'scenario') {
     return [
@@ -4266,11 +4274,11 @@ function shareText(s, mode = 'challenge', dare = null) {
       `${scenarioEndText(s.end)} 원정 ${s.away} : ${s.home} 홈`,
       emojiLine(s.pa),
       `처음 상황: ${s.label}`,
-      SHARE_URL,
+      url,
     ].filter(Boolean).join('\n');
   }
   const line = `${s.score.toLocaleString()}점${dare?.n >= 2 ? `(${dare.n}번째 도전)` : ''}${s.newBest ? ' · 새 최고 기록' : ''} · 홈런 ${s.hr}${s.far ? ` · 최장 ${s.far}m` : ''}`;
-  if (!dare) return [`walkoff 10구 도전 (${bats})`, emojiLine(s.lights), line, SHARE_URL].join('\n');
+  if (!dare) return [`walkoff 10구 도전 (${bats})`, emojiLine(s.lights), line, url].filter(Boolean).join('\n');
   const vs = dare.vs;
   return [
     `walkoff 10구 도전장${vs ? ' 되갚기' : ''} (${bats})`,
@@ -4304,7 +4312,7 @@ function dareOf() {
   if (!vs && !duelEntry(duelLogged(), game.seed)) store.set(DUELS_KEY, duelLog(duelLogged(), game.seed, { start: true, score: s.score }));
   const n = Math.min(999, vs ? game.duelTry : duelEntry(duelLogged(), game.seed)?.tries ?? 1);
   const code = duelCode({ seed: game.seed, score: s.score, lights: s.lights, team: settings.team, bats: s.bats, n, nick, style: game.style });
-  return { url: `${SHARE_URL}?vs=${code}`, nick, n, vs };
+  return { url: `${SHARE_URL}?vs=${code}`, code, nick, n, vs };
 }
 // 주소의 도전장을 연다(열 때 한 번). 잘못된 주소면 도전장 없이 시작 화면을 열고 알린다
 function openDuelLink() {
@@ -4429,6 +4437,16 @@ async function shareResult() {
   if (game.sharing) return;   // 공유 창이 떠 있는 동안 또 누르면 무시한다(안드로이드 크롬은 InvalidStateError를 낸다)
   const dare = game.mode === 'challenge' && !game.aim ? dareOf() : null;   // 10구는 도전장으로 보낸다
   if (dare) track('start', 'invite');   // 도전장을 보낸 수(통계, 판 수에는 안 든다)
+  if (TOSS) {   // 토스판(2026-12-07): 주소는 토스 안에서 열리는 링크(도전장은 ?vs=)로 바꿔 토스 공유 창으로 보낸다. 웹 주소는 싣지 않는다(체크리스트 12·21)
+    game.sharing = true;
+    try {
+      const link = (await shareLink(`intoss://walkoff${dare ? `?vs=${dare.code}` : ''}`)) ?? '';
+      if (dare) dare.url = link;
+      if (await shareMessage(shareText(game.summary, game.mode, dare, link))) return;
+    } finally { game.sharing = false; }
+    toast('공유하지 못했어요');
+    return;
+  }
   const text = shareText(game.summary, game.mode, dare);
   if (canShareSheet() && touchFirst()) {   // 공유 창을 보냈거나 닫았으면 끝, 공유 창이 안 되면 복사한다
     game.sharing = true;
@@ -4494,7 +4512,7 @@ function drawScenarioOver() {
   text(`처음 상황: ${s.label}`, cx, y, { size: m ? 12 : 14, weight: 500, color: 'rgba(255,255,255,0.6)' });
   y += m ? 26 : 30;
   // 점수와 받은 코인. 로그인 안 했으면 로그인하라는 줄(누르면 카카오 로그인)
-  const c = game.scnCoin, coin = !loggedIn() ? '카카오로 로그인하면 코인을 받아요 ›' : c?.status === 'ok' ? `+${c.earned.toLocaleString()}코인${c.bonus > 0 ? ` (승리 보너스 ${c.bonus})` : ''}` : c?.status === 'sending' ? '코인 받는 중…' : c?.status === 'error' ? '연결하지 못해 다음에 열 때 보낼게요' : c ? '이 판은 코인을 받지 못했어요' : '';
+  const c = game.scnCoin, coin = !loggedIn() ? `${LOGIN.cta} 코인을 받아요 ›` : c?.status === 'ok' ? `+${c.earned.toLocaleString()}코인${c.bonus > 0 ? ` (승리 보너스 ${c.bonus})` : ''}` : c?.status === 'sending' ? '코인 받는 중…' : c?.status === 'error' ? '연결하지 못해 다음에 열 때 보낼게요' : c ? '이 판은 코인을 받지 못했어요' : '';
   const line = `점수 ${(s.score ?? 0).toLocaleString()}${coin ? ` · ${coin}` : ''}`;
   text(line, cx, y, { size: m ? 14 : 16, weight: 700, color: c?.status === 'ok' ? '#f2c94c' : 'rgba(255,255,255,0.85)' });
   if (!loggedIn()) addButton({ x: cx - 160, y: y - 16, w: 320, h: 32 }, '끝내기 로그인 줄', 'none', startKakaoLogin);
@@ -4754,7 +4772,7 @@ function drawMissions() {
   const notes = ['10구 랭킹 판으로 세요. 연습·끝내기 상황·조준 타격·도전장·주소로 정한 공은 안 세요.', `셋 다 하면 ${ALL_BONUS}코인을 더 받아요.`];
   for (const ln of notes.flatMap((l) => wrapWords(l, w))) { text(ln, cx, y, { size: m ? 12 : 14, weight: 500, color: 'rgba(255,255,255,0.72)' }); y += lh; }
   if (!loggedIn()) {
-    const label = '카카오로 로그인하면 미션마다 코인을 받아요 ›';
+    const label = `${LOGIN.cta} 미션마다 코인을 받아요 ›`;
     ctx.font = font(m ? 13 : 15, 700);
     const lw = Math.min(view.w - 32, ctx.measureText(label).width + 28);
     addButton({ x: cx - lw / 2, y: y + 4, w: lw, h: 30 }, label, 'link', openAccount);
@@ -4849,7 +4867,12 @@ const UNOFFICIAL = 'KBO·각 구단과 관계없는 비공식 팬 게임이에�
 // 카카오 회원번호를 바꾼 값은 계정 열쇠라서 랭킹 말고도 코인·물건·칭호·선물·다른 기기에서 이어 하기에 쓴다(전에는 '랭킹에만 써요').
 // 카카오 로그인은 만 14세 이상만 한다(처리방침 9절). 팀 고르기는 남는 높이가 없어 앞 문장만 둔다(바로 아래가 '나중에 로그인하기')
 const PRIVACY_URL = 'privacy.html';
-const KAKAO_NOTE = '카카오에서는 회원번호만 받아요 · 내 기록을 잇는 데만 써요';
+// 토스판(2026-12-07, infra/toss.js)에는 카카오 로그인이 없다. '만 14세 이상' 단추를 누르면 토스 익명 식별값으로 로그인한다(infra/auth.js tossLogin, 처리방침 1·9절).
+// 로그인 글은 여기서 고른다. 토스판은 단추가 14세 확인을 겸해서 단추 글에 만 14세를 넣는다
+const LOGIN = TOSS
+  ? { name: '로그인', cta: '로그인하면', ask: '로그인할까요?', button: '만 14세 이상이에요 · 로그인', style: 'primary', done: '로그인했어요', on: '로그인돼 있어요', menu: '로그인됨', from: '토스에서는 익명 식별값만 받아요' }
+  : { name: '카카오 로그인', cta: '카카오로 로그인하면', ask: '카카오로 로그인할까요?', button: '카카오로 로그인', style: 'kakao', done: '카카오로 로그인했어요', on: '카카오로 로그인돼 있어요', menu: '카카오 로그인됨', from: '카카오에서는 회원번호만 받아요' };
+const KAKAO_NOTE = `${LOGIN.from} · 내 기록을 잇는 데만 써요`;
 const AGE_NOTE = ['만 14세 이상만 로그인할 수 있어요.', '14세 미만은 로그인 없이 칠 수 있어요(랭킹 없음)'];
 // 처리방침 링크(바깥 화살표, 터치는 손을 뗄 때 연다: linkAt)를 칸(cell) 가운데에 둔다. 칸보다 넓으면 글을 11px까지 줄이고, 누르는 자리도 칸 밖으로
 // 넘기지 않는다(글꼴이 넓은 기기에서 옆 단추와 누르는 자리가 겹쳤다, 2026-11-19 CI 리눅스 글꼴. drawOutLink 폭은 글 + 5 + 화살표 size + 2)
@@ -4907,7 +4930,7 @@ function drawOnboard() {
   text(ob.nickError ?? '닉네임 · 랭킹에 보여요(10자까지)', cx, y, { size: m ? 12 : 14, weight: 600, color: ob.nickError ? LIGHT.miss : 'rgba(255,255,255,0.7)' });
   y += (m ? 12 : 18) * k;
   const iw = m ? view.w - 64 : 300;
-  Object.assign(nickInput.style, { display: 'block', left: `${cx - iw / 2}px`, top: `${y}px`, width: `${iw}px`, height: '44px' });
+  Object.assign(nickInput.style, { display: 'block', left: `${view.offX + cx - iw / 2}px`, top: `${view.offY + y}px`, width: `${iw}px`, height: '44px' });
   y += 44 + (m ? 16 : 24) * k;
   const bw = m ? view.w - 64 : 300;
   if (guest) {
@@ -5152,8 +5175,8 @@ const coinNote = () => { const ri = game.rankInfo; return loggedIn() && ri?.earn
 // 끝 화면 한 줄: "이번 주 최고 기록! 3위 · 랭킹 보기 ›" 또는 "이번 주 최고 4,200점 · 3위 · 랭킹 보기 ›".
 // 로그인하지 않았으면 로그인하라는 줄, 랭킹에 안 올라간 판이면 그 까닭
 function rankLine() {
-  if (game.duelTry) return `도전장 판은 랭킹에 안 올라가요 · ${loggedIn() ? '랭킹 보기' : '카카오 로그인'} ›`;
-  if (!loggedIn()) return '카카오로 로그인하면 다음 판부터 랭킹에 올라가요 ›';
+  if (game.duelTry) return `도전장 판은 랭킹에 안 올라가요 · ${loggedIn() ? '랭킹 보기' : LOGIN.name} ›`;
+  if (!loggedIn()) return `${LOGIN.cta} 다음 판부터 랭킹에 올라가요 ›`;
   const ri = game.rankInfo;
   if (ri?.status === 'unranked') return '주소로 정한 공은 랭킹에 안 올라가요 · 랭킹 보기 ›';
   if (!ri || ri.status === 'sending') return '이번 주 랭킹을 불러오는 중…';
@@ -5466,7 +5489,7 @@ function drawRanking() {
       endScroll(rankList, end, x0 + w + 12);
     }
   }
-  if (!loggedIn()) addButton({ x: cx - 150, y: view.h - (m ? 152 : 162), w: 300, h: 30 }, topic ? '카카오로 로그인하면 편에 보탤 수 있어요 ›' : '카카오로 로그인하면 나도 올라가요 ›', 'link', startKakaoLogin);
+  if (!loggedIn()) addButton({ x: cx - 150, y: view.h - (m ? 152 : 162), w: 300, h: 30 }, topic ? `${LOGIN.cta} 편에 보탤 수 있어요 ›` : `${LOGIN.cta} 나도 올라가요 ›`, 'link', startKakaoLogin);
   text(UNOFFICIAL, cx, view.h - (m ? 112 : 122), { size: m ? 11 : 12, weight: 500, color: 'rgba(255,255,255,0.5)' });
   addButton({ x: cx - 90, y: view.h - (m ? 96 : 104), w: 180, h: 48 }, '닫기', 'primary', closeRanking);
 }
@@ -5611,13 +5634,26 @@ function drawRankSide() {
 // ===== 카카오 로그인 =====
 // 로그인한 사람만 주간 랭킹에 오른다(2026-10-28 사용자 결정). 카카오 로그인 화면으로 가고 돌아오는 일은 infra/auth.js,
 // 로그인 표와 서버 요청은 infra/api.js, 10구 도전 시드는 infra/seeds.js
-function startKakaoLogin() { goKakaoLogin(settings.playerId); }
+// 토스판은 화면을 떠나지 않고 토스 익명 식별값으로 로그인한다(누른 단추가 만 14세 확인이다). 되면 계정을 맞추고 첫 판 시드를 받으며,
+// 10구 앞 로그인 권유에서 눌렀으면 바로 그 판을 시작한다(카카오는 돌아오면 새로 연다)
+function startKakaoLogin() {
+  if (!TOSS) { goKakaoLogin(settings.playerId); return; }
+  if (game.tossLogin) return;   // 기다리는 동안 또 누른 것
+  game.tossLogin = true;
+  tossLogin(settings.playerId).then(async (r) => {
+    game.tossLogin = false;
+    if (r !== 'ok') { toast(`${LOGIN.name}을 하지 못했어요. 잠시 뒤 다시 해 주세요`); return; }
+    await syncAccount();
+    prefetchSeed();
+    if (game.state === 'loginPrompt') startDefault();
+  });
+}
 
 // 카카오 로그인에서 돌아왔으면 로그인 표를 받고(infra/auth.js), 못 했으면 알린다
 function loginReturned() {
   const back = readLoginReturn();
   if (back === 'canceled') toast('카카오 로그인을 취소했어요');
-  else if (back === 'failed') toast('카카오 로그인을 하지 못했어요. 잠시 뒤 다시 해 주세요');
+  else if (back === 'failed') toast(`${LOGIN.name}을 하지 못했어요. 잠시 뒤 다시 해 주세요`);
 }
 
 // 로그인 표로 계정을 확인하고 팀·닉네임을 맞춘다. 다른 기기에서 쓰던 계정이면 그 팀·닉네임으로 이어 가고,
@@ -5636,7 +5672,7 @@ async function syncAccount() {
     settleTitles(null, acct);
     settleMissions(null, acct);
     settleMySide(acct);
-    let msg = '카카오로 로그인했어요';
+    let msg = LOGIN.done;
     if (store.get('profileDirty', 0) && teamById(settings.team)) await pushProfile();   // 지난번에 바꾼 팀을 못 적었으면 서버의 옛 팀으로 덮지 않고 다시 보낸다
     else if (teamById(acct.team)) {
       const nick = cleanNick(acct.nick);   // 규칙에 안 맞는 계정 닉네임(규칙이 생기기 전에 정한 것)은 받지 않고 이 브라우저 닉네임으로 고쳐 적는다
@@ -5704,14 +5740,14 @@ function drawLoginPrompt() {
   dim(0.82);
   const m = view.mobile, cx = view.w / 2, bw = m ? view.w - 64 : 320, sub = { size: m ? 11 : 12, weight: 500, color: 'rgba(255,255,255,0.55)' };
   let y = view.h * (m ? 0.26 : 0.28);
-  text('카카오로 로그인할까요?', cx, y, { size: m ? 22 : 28, weight: 800 });
+  text(LOGIN.ask, cx, y, { size: m ? 22 : 28, weight: 800 });
   y += m ? 38 : 46;
   ['로그인하면 이번 주 최고 기록이 주간 랭킹에 올라가요.', '다른 폰이나 브라우저에서도 이어서 해요.'].forEach((l) => {
     text(l, cx, y, { size: m ? 14 : 16, weight: 600, color: 'rgba(255,255,255,0.85)' });
     y += m ? 22 : 26;
   });
   y += m ? 16 : 20;
-  addButton({ x: cx - bw / 2, y, w: bw, h: 48 }, '카카오로 로그인', 'kakao', startKakaoLogin);
+  addButton({ x: cx - bw / 2, y, w: bw, h: 48 }, LOGIN.button, LOGIN.style, startKakaoLogin);
   y += 48 + (m ? 16 : 20);
   [KAKAO_NOTE, ...AGE_NOTE].forEach((l, i) => text(l, cx, y + i * (m ? 16 : 18), sub));
   y += 2 * (m ? 16 : 18);
@@ -5726,7 +5762,7 @@ function drawLoginPrompt() {
 // 2026-11-23 사용자: 첫 주 숫자(infra/stats.js, 11-30부터)를 3줄에, 모르는 사람과 대결(12-01부터)을 2줄에 '대결' 한 낱말로 더했다(날짜까지 넣으면 글꼴이 넓은 320×460 폰에서 한 줄 더 꺾여 처리방침 링크가 밀렸다, 2026-11-24 CI). 다 적은 목록은 아래 처리방침 링크에 있고,
 // 줄이 늘면 320×460에서 닫기가 밀린다). 2026-11-30 사용자: 편 가르기(12-14부터)에서 고른 편을 2줄에 '편' 한 낱말로 더했다(토스판의 1줄은 토스 빌드에서 바꾼다)
 const PRIVACY = [
-  '카카오에서는 회원번호만 받아 비밀 키로 바꾼 값만 저장해요.',
+  `${TOSS ? '토스에서는 익명 식별값만' : '카카오에서는 회원번호만'} 받아 비밀 키로 바꾼 값만 저장해요.`,
   '닉네임·팀·편·점수는 랭킹·대결·선물 찾기와 칭호·코인·미션에만 써요.',
   '판 수·스윙 수, 오류 종류, 처음 온 날 들어온 길과 어디까지 쳤는지(11월 30일부터) 같은 이용 통계는 기기에 만든 무작위 번호로만 보내고, 계정이나 닉네임과는 잇지 않아요.',
   '도전장 주소에는 보낸 사람의 닉네임·팀·점수가 실려요.',
@@ -5736,7 +5772,7 @@ function openAccount() { Object.assign(game, { state: 'account', account: { conf
 function drawAccount() {
   dim(0.86);
   const m = view.mobile, cx = view.w / 2, bw = m ? view.w - 64 : 320, ac = game.account, t = teamById(settings.team);
-  const lines = (loggedIn() ? ['카카오로 로그인돼 있어요', t ? `${t.name} · ${settings.nick}` : ''] : ['로그인하면 이번 주 랭킹에 올라가고,', '다른 폰이나 브라우저에서도 이어서 해요']).filter(Boolean);
+  const lines = (loggedIn() ? [LOGIN.on, t ? `${t.name} · ${settings.nick}` : ''] : ['로그인하면 이번 주 랭킹에 올라가고,', '다른 폰이나 브라우저에서도 이어서 해요']).filter(Boolean);
   ctx.font = font(m ? 11 : 13, 500);   // 화면보다 긴 문장은 띄어쓰기 자리에서 나눈다(wrapWords는 지금 글꼴로 잰다)
   const notes = [...(loggedIn() ? [] : AGE_NOTE), ...PRIVACY].flatMap((l) => wrapWords(l, m ? view.w - 40 : 520));
   const block = !loggedIn() ? 60 : !ac.confirm ? 120 : (m ? 24 : 28) + 60;
@@ -5745,12 +5781,12 @@ function drawAccount() {
   const fixed = (m ? 36 : 44) + lines.length * (m ? 22 : 26) + (m ? 12 : 16) + block + (m ? 8 : 12) + 44, top = m ? 26 : 32;
   const lh = clamp((view.h - 8 - top - fixed) / Math.max(1, notes.length), m ? 14 : 17, m ? 18 : 21), tall = fixed + notes.length * lh;
   let y = Math.max(top, Math.min(view.h * (m ? 0.16 : 0.2), view.h - 8 - tall));
-  text(loggedIn() ? '내 계정' : '카카오 로그인', cx, y, { size: m ? 22 : 28, weight: 800 });
+  text(loggedIn() ? '내 계정' : LOGIN.name, cx, y, { size: m ? 22 : 28, weight: 800 });
   y += m ? 36 : 44;
   lines.forEach((l) => { text(l, cx, y, { size: m ? 14 : 16, weight: 600, color: 'rgba(255,255,255,0.85)' }); y += m ? 22 : 26; });
   y += m ? 12 : 16;
   if (!loggedIn()) {
-    addButton({ x: cx - bw / 2, y, w: bw, h: 48 }, '카카오로 로그인', 'kakao', startKakaoLogin);
+    addButton({ x: cx - bw / 2, y, w: bw, h: 48 }, LOGIN.button, LOGIN.style, startKakaoLogin);
     y += 60;
   } else if (!ac.confirm) {
     addButton({ x: cx - bw / 2, y, w: bw, h: 48 }, '로그아웃', 'secondary', () => { logout(); goTitle(); });
@@ -6914,8 +6950,8 @@ function drawShopAction(y) {
     else if (to.look[sel.slot] === sel.id) { note(`${sel.name} · 이미 입고 있어요`); addButton(btn, '이미 가진 물건이에요', 'secondary', () => toast('이미 가진 물건이에요')); }
     else { note(`${sel.name} · ${sel.price.toLocaleString()}코인`); addButton(btn, `선물하기 · ${sel.price.toLocaleString()}코인`, 'primary', () => giftPicked(sel)); }
   } else if (!loggedIn()) {
-    note('카카오로 로그인하면 코인을 모아 꾸밀 수 있어요');
-    addButton(btn, '카카오로 로그인', 'kakao', startKakaoLogin);
+    note(`${LOGIN.cta} 코인을 모아 꾸밀 수 있어요`);
+    addButton(btn, LOGIN.button, LOGIN.style, startKakaoLogin);
   } else if (!sel) note(sh.view === 'shop' ? '고르면 위에서 미리 입어 봐요 · 코인은 점수의 1/100' : '가진 물건을 골라 입어요');
   else if (!owns(sel.id) && saleNow(sel) !== 'on') {   // 겨울 한정: 기간 전에는 미리 입어 보기만 한다
     const soon = saleNow(sel) === 'soon';
@@ -6985,7 +7021,7 @@ const GIFT_ERRORS = {
 };
 // 보내기 전에 막히는 까닭(알고 있는 값으로만, 서버가 다시 본다). 없으면 null
 function giftBlock(it) {
-  if (!loggedIn()) return '카카오로 로그인하면 선물할 수 있어요';
+  if (!loggedIn()) return `${LOGIN.cta} 선물할 수 있어요`;
   if (giftBox.games != null && giftBox.games <= GIFT_MIN_GAMES) return GIFT_ERRORS.not_enough_games({ games: giftBox.games });
   if (giftBox.left === 0) return GIFT_ERRORS.daily_limit();
   if (saleNow(it) !== 'on') return GIFT_ERRORS.not_on_sale();
@@ -7303,7 +7339,7 @@ const NEWS = [   // id는 시간 순으로 커지는 글자(같은 날 줄을 �
   { id: '2026-11-20b', label: '11/20', items: [
     'walkoff.kr로 이사했어요. 예전 주소로 들어와도 연속 기록과 설정, 로그인까지 챙겨서 새 주소로 데려다 드려요. 주소가 짧아져서 친구에게 불러 주기도 쉬워요.',
     '개인정보 처리방침을 만들었어요. 로그인 안내와 내 계정에서 열어 볼 수 있어요.',
-    '로그인은 만 14세 이상만 할 수 있어요. 카카오에서는 회원번호만 받아요.',
+    `로그인은 만 14세 이상만 할 수 있어요. ${LOGIN.from}.`,
   ] },
   { id: '2026-11-19a', label: '11/19', items: [
     '바뀌는 투수마다 얼굴도 정해져 있어요. 첫 주 강속구형은 눈 밑을 까맣게 칠하고 나오고, 포크볼러는 턱수염을 기르고 평소엔 표정이 없어서 다음 공이 더 안 읽혀요.',
@@ -7424,7 +7460,9 @@ const FEEDBACK_URL = 'https://padlet.com/ghtgrz4s5s/walkoff-s02561vkamvtbvubw2oe
 // (띠 높이는 그대로라 작은 폰에서 메뉴가 더 넘치지 않는다)
 const FEEDBACK_NOTE = ['만든 사람이 의견을 하나하나 읽고 고쳐요.', '패들렛에 남겨 주세요!'];
 // 새 탭이 막히면(새 창을 못 여는 앱 안 브라우저) 이 탭에서 연다. noopener를 주면 막혔는지 알 수 없어서 연 뒤에 opener를 끊는다
+// 토스판(2026-12-07)은 토스 밖으로 나가거나 새 창을 띄우지 않는다(체크리스트 21). 처리방침은 묶음 안에 있어 이 창에서 열고 '돌아가기'로 게임에 온다
 function openOutside(url) {
+  if (TOSS) { if (url === PRIVACY_URL) location.href = url; return; }
   const w = window.open(url, '_blank');
   if (!w) { location.href = url; return; }
   try { w.opener = null; } catch { /* 벌써 다른 사이트로 넘어갔으면 못 끊는다 */ }
@@ -7578,12 +7616,12 @@ function drawMenu() {
       ['titles', '칭호', `${myTitles().length} / ${TITLES.length}`, () => { game.state = 'titles'; titleList.key = ''; }, '칭호'], ['rank', '이번 주 랭킹', '내 순위 보기', () => openRanking('title')]]],
     ['내 것', [['team', '팀·닉네임', `${t ? t.short : '팀 없음'} · ${settings.nick || '-'}`, () => openOnboard('menu')],
       ['shop', '상점 · 내 물건', coins != null ? `코인 ${coins.toLocaleString()}` : '물건 구경', () => openShop('shop')],
-      loggedIn() ? ['me', '내 계정', '카카오 로그인됨', openAccount] : ['me', '카카오 로그인', '랭킹에 이름 올리기', openAccount]]],
+      loggedIn() ? ['me', '내 계정', LOGIN.menu, openAccount] : ['me', LOGIN.name, '랭킹에 이름 올리기', openAccount]]],
     ['설정', [['calib', '타이밍 보정', fmtMs(settings.offset), startCalib, `타이밍 보정 ${fmtMs(settings.offset)}`],
       [settings.sound ? 'sound' : 'mute', '소리', settings.sound ? '켜짐' : '꺼짐', toggleSound, settings.sound ? '소리 켜짐' : '소리 꺼짐'],
       ...(canVibrate ? [['vib', '진동', settings.vibrate ? '켜짐' : '꺼짐', toggleVibrate, settings.vibrate ? '진동 켜짐' : '진동 꺼짐']] : [])]],
   ];
-  const gifts = loggedIn() ? giftBox.inbox : [], L = menuLayout(groups, gifts.length ? 4 : 3), c = L.c, { x0, W } = L;   // 띠: 미션·(선물)·새 소식·의견
+  const gifts = loggedIn() ? giftBox.inbox : [], L = menuLayout(groups, (gifts.length ? 4 : 3) - (TOSS ? 1 : 0)), c = L.c, { x0, W } = L;   // 띠: 미션·(선물)·새 소식·의견(토스판은 의견 없음)
   menu.max = L.max; menu.scroll = clamp(menu.scroll, 0, menu.max);
   let y = c.top - menu.scroll;
   // 내 정보 카드: 팀 배지(팀 색), 닉네임, 칩(최고 기록·연속 기록 2일부터·코인), 오른쪽 닫기
@@ -7667,26 +7705,28 @@ function drawMenu() {
   y += nr.h + c.newsGap;
   // 의견 보내기 띠: 새 소식 띠 바로 아래(2026-11-05 사용자 결정 '의견을 많이 받는 것이 목적이라 위쪽에'. 메뉴 맨 아래 줄은 작은 폰에서 끌어야 보였다).
   // 말풍선 아이콘·이름·만든 사람 한마디(FEEDBACK_NOTE), 오른쪽 끝은 바깥 화살표. 누르면 패들렛을 새 탭으로
-  const fr = { x: x0, y, w: W, h: c.newsH }, fy = fr.y + fr.h / 2, fis = c.newsFont + 4, fgr = ctx.createLinearGradient(fr.x, 0, fr.x + fr.w, 0);
-  fgr.addColorStop(0, 'rgba(80,170,255,0.24)'); fgr.addColorStop(1, 'rgba(80,170,255,0.05)');
-  roundRect(fr.x, fr.y, fr.w, fr.h, 12); ctx.fillStyle = fgr; ctx.fill(); ctx.strokeStyle = 'rgba(120,190,255,0.5)'; ctx.stroke();
-  menuIcon('voice', nx0, fy - fis / 2, fis, '#8cc8ff');
-  let fx = nx0 + fis + 8;
-  text('의견 보내기', fx, fy + 0.5, { size: c.newsFont, weight: 800, align: 'left' });
-  fx += ctx.measureText('의견 보내기').width + 10;
-  menuIcon('out', arrowX - fis + 2, fy - fis / 2 + 1, fis - 2, '#8cc8ff');
-  const noteW = arrowX - fis - 8 - fx, note = FEEDBACK_NOTE.join(' '), noteColor = 'rgba(255,255,255,0.7)';
-  ctx.font = font(c.newsFont, 500);
-  if (ctx.measureText(note).width <= noteW) text(note, fx, fy + 0.5, { size: c.newsFont, weight: 500, color: noteColor, align: 'left' });
-  else {   // 폰: 두 줄(낮은 띠 30px에도 위아래 3px씩 남는다). 문장마다 한 줄이고, 그래도 넘치면(폴드 덮개 화면 344px) 낱말로 나눈다
-    const ns = c.newsFont - 2, lh = ns + 2;
-    ctx.font = font(ns, 500);
-    let lines = FEEDBACK_NOTE;
-    if (lines.some((ln) => ctx.measureText(ln).width > noteW)) { const ws = wrapWords(note, noteW); lines = [ws[0], ws.slice(1).join(' ')]; }
-    lines.forEach((ln, i) => text(fitText(ln, noteW), fx, fy + 0.5 + (i - 0.5) * lh, { size: ns, weight: 500, color: noteColor, align: 'left' }));
+  if (!TOSS) {   // 토스판은 바깥 사이트(패들렛)로 나가지 않아서 의견 띠가 없다(체크리스트 12·21, 위 menuLayout 띠 수도 하나 적게)
+    const fr = { x: x0, y, w: W, h: c.newsH }, fy = fr.y + fr.h / 2, fis = c.newsFont + 4, fgr = ctx.createLinearGradient(fr.x, 0, fr.x + fr.w, 0);
+    fgr.addColorStop(0, 'rgba(80,170,255,0.24)'); fgr.addColorStop(1, 'rgba(80,170,255,0.05)');
+    roundRect(fr.x, fr.y, fr.w, fr.h, 12); ctx.fillStyle = fgr; ctx.fill(); ctx.strokeStyle = 'rgba(120,190,255,0.5)'; ctx.stroke();
+    menuIcon('voice', nx0, fy - fis / 2, fis, '#8cc8ff');
+    let fx = nx0 + fis + 8;
+    text('의견 보내기', fx, fy + 0.5, { size: c.newsFont, weight: 800, align: 'left' });
+    fx += ctx.measureText('의견 보내기').width + 10;
+    menuIcon('out', arrowX - fis + 2, fy - fis / 2 + 1, fis - 2, '#8cc8ff');
+    const noteW = arrowX - fis - 8 - fx, note = FEEDBACK_NOTE.join(' '), noteColor = 'rgba(255,255,255,0.7)';
+    ctx.font = font(c.newsFont, 500);
+    if (ctx.measureText(note).width <= noteW) text(note, fx, fy + 0.5, { size: c.newsFont, weight: 500, color: noteColor, align: 'left' });
+    else {   // 폰: 두 줄(낮은 띠 30px에도 위아래 3px씩 남는다). 문장마다 한 줄이고, 그래도 넘치면(폴드 덮개 화면 344px) 낱말로 나눈다
+      const ns = c.newsFont - 2, lh = ns + 2;
+      ctx.font = font(ns, 500);
+      let lines = FEEDBACK_NOTE;
+      if (lines.some((ln) => ctx.measureText(ln).width > noteW)) { const ws = wrapWords(note, noteW); lines = [ws[0], ws.slice(1).join(' ')]; }
+      lines.forEach((ln, i) => text(fitText(ln, noteW), fx, fy + 0.5 + (i - 0.5) * lh, { size: ns, weight: 500, color: noteColor, align: 'left' }));
+    }
+    ui.buttons.push({ r: fr, label: '의견 보내기', href: FEEDBACK_URL });
+    y += fr.h;
   }
-  ui.buttons.push({ r: fr, label: '의견 보내기', href: FEEDBACK_URL });
-  y += fr.h;
   // 묶음: 금색 제목과 줄들
   const colW = (W - c.colGap * (L.cols.length - 1)) / L.cols.length;
   let bottom = y;
@@ -7822,9 +7862,11 @@ function drawGameOver() {
   if (game.aim) {   // 실험판 안내와 의견 보내기 링크(패들렛, 새 탭)
     text('실험판이라 랭킹·코인·연속 기록에는 안 올라가요', cx, y, { size: m ? 13 : 15, weight: 600, color: 'rgba(255,255,255,0.6)' });
     y += (m ? 24 : 28) * k;
-    const label = '조준 타격 어땠나요? 의견 보내기';
-    ui.buttons.push({ r: drawOutLink(label, cx, y, m ? 14 : 16), label, href: FEEDBACK_URL });
-    y += (m ? 28 : 34) * k;
+    if (!TOSS) {   // 토스판은 바깥 사이트(패들렛)로 나가지 않는다(체크리스트 12·21)
+      const label = '조준 타격 어땠나요? 의견 보내기';
+      ui.buttons.push({ r: drawOutLink(label, cx, y, m ? 14 : 16), label, href: FEEDBACK_URL });
+      y += (m ? 28 : 34) * k;
+    }
   } else if (rankRow) {   // 이번 주 최고 기록 한 줄. 누르면 랭킹 화면(로그인 안 했으면 카카오 로그인). 팀이 없으면 팀 고르기(랭킹·팀 랭킹에 팀이 있어야 해서 로그인 안내보다 먼저)
     const lw = Math.min(view.w - 32, 420), r = { x: cx - lw / 2, y: y - 14, w: lw, h: 30 };
     if (!settings.team) addButton(r, '팀을 고르고 주간 랭킹에 올라가요 ›', 'link', () => openOnboard('over'));
@@ -8385,6 +8427,7 @@ function primaryAction(eventTime, x, y, kind = 'mouse') {   // kind: 누른 것(
     const b = ui.buttons.find((btn) => inRect(btn.r, x, y));
     if (b) { if (b.href) openOutside(b.href); else b.onTap(); return; }
   }
+  if (game.exitAsk) return;   // 나가기 확인(토스판)은 두 단추로만 닫는다
   if (game.state === 'title') startDefault();   // 버튼이 아닌 빈 곳을 누르면 시작
   else if (game.state === 'pitch' && game.swingAt == null) swing(eventTime, x == null ? 'key' : kind, game.aim && x != null ? gripSpot(x, y, 'mouse') : null);   // 조준 판의 클릭은 그 자리를 손잡이로
   else if (game.state === 'calib') calibTap(eventTime);
@@ -8405,32 +8448,34 @@ let linkPress = null;   // 바깥 링크·공유 단추를 누른 손가락(poin
 // 끄는 손가락을 화면 밖까지 붙잡는다. 이미 뗀 손가락이나 꾸민 신호(시험)면 브라우저가 던져서 넘긴다
 const capturePointer = (id) => { try { canvas.setPointerCapture?.(id); } catch { /* 이미 뗀 손가락 */ } };
 const dragList = () => ({ menu, ranking: rankList, titles: titleList, shop: shopList, gift: giftList })[game.state] ?? null;   // 끌어 넘기는 화면(넘치면 뗄 때 누른다)
+// 캔버스 안 좌표. 토스판은 캔버스를 안전 영역 안쪽으로 옮겨서(resize) 화면 좌표에서 그만큼 뺀다. 웹판은 0이라 그대로다
+const px = (e) => e.clientX - view.offX, py = (e) => e.clientY - view.offY;
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   if (sideways()) return;   // 가로로 돌린 폰은 덮개만 보인다(누르기를 받지 않는다)
   if (awayPaused()) { resumeAway(); return; }   // 다른 앱에 다녀와 멈춘 공(조준 판 손가락도 잡기 전에)
-  if (game.state === 'news') { news.drag = { y: e.clientY, s: news.scroll }; capturePointer(e.pointerId); }   // 화면 밖으로 끌어도 따라간다
+  if (game.state === 'news') { news.drag = { y: py(e), s: news.scroll }; capturePointer(e.pointerId); }   // 화면 밖으로 끌어도 따라간다
   // 넘치는 메뉴·랭킹(낮은 화면)은 뗄 때 누른다. 끌어 넘기다 손가락 밑의 줄이 눌리지 않게
   const L = dragList();
-  if (L && L.max > 0) { L.drag = { x: e.clientX, y: e.clientY, s: L.scroll, t: e.timeStamp, moved: false }; capturePointer(e.pointerId); return; }
+  if (L && L.max > 0) { L.drag = { x: px(e), y: py(e), s: L.scroll, t: e.timeStamp, moved: false }; capturePointer(e.pointerId); return; }
   // 조준 판(폰·펜): 와인드업·투구 중에 누르면 손가락 위에 커서를 띄우고 뗄 때 친다(손가락 하나만)
   if (game.aim && e.pointerType !== 'mouse' && (game.state === 'windup' || game.state === 'pitch')) {
     Sound.init();
-    if (!aimPointer.touch) { aimPointer.touch = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { canvas.setPointerCapture(e.pointerId); } catch { /* 이미 뗀 손가락 */ } }
+    if (!aimPointer.touch) { aimPointer.touch = { id: e.pointerId, x: px(e), y: py(e) }; try { canvas.setPointerCapture(e.pointerId); } catch { /* 이미 뗀 손가락 */ } }
     return;
   }
   // 바깥 링크(의견 보내기)와 공유 단추는 터치·펜이면 뗄 때 연다. 브라우저는 터치를 뗄 때만 사람이 누른 것으로 쳐서 누를 때 연 새 탭·공유 창은 막는다
-  if (e.pointerType !== 'mouse' && game.state !== 'pitch' && game.state !== 'windup' && linkAt(e.clientX, e.clientY)) { linkPress = e.pointerId; return; }
-  primaryAction(e.timeStamp, e.clientX, e.clientY, e.pointerType || 'mouse');
+  if (e.pointerType !== 'mouse' && game.state !== 'pitch' && game.state !== 'windup' && linkAt(px(e), py(e))) { linkPress = e.pointerId; return; }
+  primaryAction(e.timeStamp, px(e), py(e), e.pointerType || 'mouse');
 });
 // 새 소식·메뉴·랭킹 넘기기: 끌어 올리기와 휠
 canvas.addEventListener('pointermove', (e) => {
-  if (game.state === 'news' && news.drag) news.scroll = clamp(news.drag.s - (e.clientY - news.drag.y), 0, news.max);
+  if (game.state === 'news' && news.drag) news.scroll = clamp(news.drag.s - (py(e) - news.drag.y), 0, news.max);
   const L = dragList(), d = L?.drag;
-  if (d) { d.moved ||= Math.abs(e.clientY - d.y) > 8; L.scroll = clamp(d.s - (e.clientY - d.y), 0, L.max); }
-  if (e.pointerType === 'mouse') Object.assign(aimPointer, { x: e.clientX, y: e.clientY, moved: true });   // 조준 판(PC) 커서
+  if (d) { d.moved ||= Math.abs(py(e) - d.y) > 8; L.scroll = clamp(d.s - (py(e) - d.y), 0, L.max); }
+  if (e.pointerType === 'mouse') Object.assign(aimPointer, { x: px(e), y: py(e), moved: true });   // 조준 판(PC) 커서
   const t = aimPointer.touch;
-  if (t && e.pointerId === t.id) { t.x = e.clientX; t.y = e.clientY; }
+  if (t && e.pointerId === t.id) { t.x = px(e); t.y = py(e); }
 });
 addEventListener('pointerup', (e) => {
   news.drag = null;
@@ -8439,14 +8484,14 @@ addEventListener('pointerup', (e) => {
   if (d && !d.moved) primaryAction(d.t, d.x, d.y);
   if (linkPress != null && e.pointerId === linkPress) {   // 링크·공유 단추 위에서 뗐을 때만 연다
     linkPress = null;
-    const b = linkAt(e.clientX, e.clientY);
+    const b = linkAt(px(e), py(e));
     if (b?.href) openOutside(b.href);
     else if (b) { Sound.init(); b.onTap(); }   // 공유 단추(gesture)
   }
   const t = aimPointer.touch;
   if (t && e.pointerId === t.id) {   // 조준 판(폰): 떼는 순간 친다. 와인드업 중이거나 지켜본 공 판정이 났으면 아무 일도 없다
     aimPointer.touch = null;
-    if (game.aim && game.state === 'pitch' && game.swingAt == null && !game.away) swing(e.timeStamp, 'touch', gripSpot(e.clientX, e.clientY, 'touch'));
+    if (game.aim && game.state === 'pitch' && game.swingAt == null && !game.away) swing(e.timeStamp, 'touch', gripSpot(px(e), py(e), 'touch'));
   }
 });
 addEventListener('pointercancel', (e) => {
@@ -8458,6 +8503,37 @@ canvas.addEventListener('wheel', (e) => {
   if (game.state === 'news') { e.preventDefault(); news.scroll = clamp(news.scroll + e.deltaY, 0, news.max); }
   else if (L && L.max > 0) { e.preventDefault(); L.scroll = clamp(L.scroll + e.deltaY, 0, L.max); }
 }, { passive: false });
+// 한 화면 뒤로(Esc, 토스판은 안드로이드 뒤로 가기도). 시작 화면이면 아무것도 안 하고 false(토스판은 나가기 확인을 띄운다)
+function goBack() {
+  if (game.state === 'ranking' && (game.rankView || game.rankTeam || game.rankSide)) closeRanking();   // 사람 모습·팀 창·편 창은 한 단계 뒤로
+  else if (game.state === 'sidePick') closeSidePick();
+  else if (game.state === 'gift') giftBack();   // 선물하기도 한 단계씩
+  else if (game.state === 'shop' && game.shop?.giftTo) closeGiftShop();
+  else if (game.state === 'onboard') closeOnboard();
+  else if (game.state === 'missions') closeMissions();
+  else if (game.state !== 'title') goTitle();
+  else return false;
+  return true;
+}
+// 토스판 안드로이드 뒤로 가기(2026-12-07, 체크리스트 28·38): 글을 적는 중이면 Esc와 같게, 나가기 확인 중이면 계속하기, 아니면 한 화면 뒤로,
+// 시작 화면이면 나가기 확인을 띄운다(나가기를 누르면 미니앱을 닫는다). 웹판은 onBack이 아무것도 안 한다
+onBack(() => {
+  const el = document.activeElement;
+  if (el === noInput || el === giftInput || el === nickInput) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+  else if (game.exitAsk) game.exitAsk = false;
+  else if (!goBack()) game.exitAsk = true;
+});
+function drawExitAsk() {
+  ui.buttons.length = 0;   // 뒤의 시작 화면 단추는 눌리지 않는다
+  dim(0.78);
+  const m = view.mobile, cx = view.w / 2, bw = m ? view.w - 64 : 320;
+  let y = view.h * 0.4;
+  text('끝내기 야구를 나갈까요?', cx, y, { size: m ? 20 : 24, weight: 800 });
+  y += m ? 34 : 40;
+  const [stay, out] = rowRects(cx, y, bw, 48, 2);
+  addButton(stay, '계속하기', 'primary', () => { game.exitAsk = false; });
+  addButton(out, '나가기', 'secondary', () => { game.exitAsk = false; closeApp(); });
+}
 window.addEventListener('keydown', (e) => {
   if (e.target === noInput) {   // 등번호를 입력하는 중에도 게임 키를 쓰지 않는다. 엔터는 달기
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); ui.buttons.find((b) => b.label === '달기')?.onTap(); }
@@ -8485,13 +8561,7 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat) primaryAction(e.timeStamp);
   } else if (e.code === 'KeyR' && game.state === 'result') startReplay();
   else if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && (game.state === 'title' || game.state === 'over')) setBats(e.code === 'ArrowLeft' ? 'L' : 'R');
-  else if (e.code === 'Escape' && game.state === 'ranking' && (game.rankView || game.rankTeam || game.rankSide)) closeRanking();   // 사람 모습·팀 창·편 창은 한 단계 뒤로
-  else if (e.code === 'Escape' && game.state === 'sidePick') closeSidePick();
-  else if (e.code === 'Escape' && game.state === 'gift') giftBack();   // 선물하기도 한 단계씩
-  else if (e.code === 'Escape' && game.state === 'shop' && game.shop?.giftTo) closeGiftShop();
-  else if (e.code === 'Escape' && game.state === 'onboard') closeOnboard();
-  else if (e.code === 'Escape' && game.state === 'missions') closeMissions();
-  else if (e.code === 'Escape' && game.state !== 'title') goTitle();
+  else if (e.code === 'Escape') goBack();
   else if (game.mode === 'practice' && game.practice && !['title', 'over', 'records', 'titles', 'news', 'calib'].includes(game.state)) {
     if (/^Digit[1-6]$/.test(e.code)) setPractice({ type: PRACTICE_TYPES[Number(e.code.slice(5)) - 1] });
     else if (e.code === 'KeyS') setPractice({ slow: !game.practice.slow });
@@ -8499,6 +8569,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('resize', resize);
+onSafeArea(resize);   // 토스판: 안전 영역이 바뀌면(회전·키보드 등) 캔버스 자리를 다시 잡는다. 웹판은 아무 일도 없다
 
 // ===== 그리기 =====
 // 화면 하나를 그린다. 가로로 돌린 폰(sideways)은 어느 화면이든 마지막에 덮고 누르기를 받지 않는다(입력 칸도 숨긴다)
@@ -8611,7 +8682,7 @@ function drawScreen(time) {
   drawSetFlash();
   ctx.restore();
 
-  if (game.state === 'title') { drawTitle(time); drawToast(); return; }
+  if (game.state === 'title') { drawTitle(time); if (game.exitAsk) drawExitAsk(); drawToast(); return; }
   if (game.state === 'calib') { drawCalib(); drawToast(); return; }
   if (game.state === 'records') { drawRecords(); drawToast(); return; }
   if (game.state === 'titles') { drawTitles(); drawToast(); return; }

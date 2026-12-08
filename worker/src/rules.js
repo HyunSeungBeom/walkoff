@@ -43,7 +43,8 @@ export function validateProfile(b) {
   if (!b || typeof b !== 'object') return { ok: false, error: 'bad_body' };
   const nick = checkNick(b.nick), team = String(b.team ?? '');
   if (!nick.ok) return { ok: false, error: 'bad_nick' };
-  if (!TEAM_IDS.includes(team)) return { ok: false, error: 'bad_team' };
+  // 팀은 KBO 10개 구단이거나 ''(팀 없음): 2026-12-07 사용자 '팀 없이 같은 랭킹', 토스판은 팀을 고르지 않고 같은 주간 랭킹에 오르며 팀 순위에는 안 든다(rankSummary)
+  if (team !== '' && !TEAM_IDS.includes(team)) return { ok: false, error: 'bad_team' };
   return { ok: true, value: { nick: nick.nick, team } };
 }
 
@@ -128,7 +129,8 @@ export function summarize(rows) {
 export function rankSummary(list, playerId, { withIds = false } = {}) {
   const byTeam = new Map();
   const players = rankBy(list.map((p) => ({ ...p })), 'best');
-  for (const p of players) {   // 최고 기록 순서라 팀마다 먼저 온 TEAM_TOP명이 위 5명이다
+  for (const p of players) {   // 최고 기록 순서라 팀마다 먼저 온 TEAM_TOP명이 위 5명이다. 팀 없는 사람(토스판, '')은 팀 순위에 안 든다
+    if (!p.team) continue;
     const t = byTeam.get(p.team) ?? { team: p.team, total: 0, players: 0 };
     if (t.players < TEAM_TOP) t.total += p.best;
     t.players += 1;

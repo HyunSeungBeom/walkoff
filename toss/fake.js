@@ -13,4 +13,5 @@ export const onBack = (fn) => { fake.backs.push(fn); return () => { fake.backs =
 export const closeApp = () => { call('closeApp'); };
 export const haptic = (type) => { call('haptic', type); return true; };
 export const shareMessage = async (message) => { call('shareMessage', message); return true; };
+export const shareLink = async (path) => { call('shareLink', path); return `https://toss.fake/share?path=${encodeURIComponent(path)}`; };
 export const anonAuthCode = async () => { call('anonAuthCode'); return 'fake-code'; };

@@ -2,6 +2,22 @@
 // 로그인한 뒤 계정·지갑을 맞추는 일과 로그아웃은 main이 한다(2026-11-04 코드 나누기 3단계에서 main.js에서 옮김)
 import { auth, RANKING_API } from './api.js';
 import { store } from './store.js';
+import { anonAuthCode } from './toss.js';
+
+// 토스 미니앱(2026-12-07): 카카오 대신 '만 14세 이상' 단추를 누르면 토스에서 일회용 코드를 받아 서버(/auth/toss)에서 로그인 표로 바꾼다.
+// 화면을 떠나지 않는다. 단추를 누르기 전에는 코드도 식별값도 받지 않는다(처리방침 9절). 돌려주는 값: 'ok'(표를 받음), 'failed'(못 함)
+export async function tossLogin(playerId) {
+  const code = await anonAuthCode();
+  if (!code) return 'failed';
+  try {
+    const res = await fetch(`${RANKING_API}/auth/toss`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, pid: playerId }) });
+    const d = await res.json();
+    if (!res.ok || !d.ok || !d.login) return 'failed';
+    Object.assign(auth, { token: d.login, fresh: true });
+    store.set('session', auth.token);
+    return 'ok';
+  } catch { return 'failed'; }
+}
 
 // 카카오 로그인 화면으로 간다. 확인값을 이 브라우저에 적어 두고, 돌아왔을 때 같은 값인지 본다. playerId는 이 브라우저의 랭킹 ID
 export function goKakaoLogin(playerId) {

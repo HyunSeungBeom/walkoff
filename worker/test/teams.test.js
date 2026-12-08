@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { readBoard } from '../src/board.js';
-import { rankSummary } from '../src/rules.js';
+import { rankSummary, validateProfile } from '../src/rules.js';
 import { hidePlayer } from '../scripts/mod-sql.js';
 import { CHAMP_FROM, TEAM_TOP } from '../../js/core/catalog.js';
 import { memoryD1 } from './d1.js';
@@ -26,6 +26,15 @@ test('팀 점수는 팀원 최고 기록 위 5명의 합이고(넣은 순서와 
   assert.deepEqual(teamsOf(r), [[1, 'lg', 35000, 7], [2, 'kt', 30000, 2]]);   // 전에는 lg가 팀원 전부의 합 42,000
   assert.deepEqual(r.myTeam, { rank: 1, total: 35000, team: 'lg' });   // 위 5명에 못 든 사람(lg-0, 3000)도 팀 순위는 받는다
   assert.equal(r.players.length, 9);   // 사람 순위는 그대로 모두
+});
+
+test("팀 없는 사람(토스판 '', 2026-12-07 사용자 '팀 없이 같은 랭킹')은 사람 순위에는 그대로 들고 팀 순위·우리 팀 순위에는 안 든다. 팀은 10개 구단이나 ''만 받는다", () => {
+  const r = rankSummary(summaryOf([['toss-0', '', 20000], ['lg-0', 'lg', 9000], ['toss-1', '', 5000]]), 'toss-0');
+  assert.deepEqual(r.players.map((p) => [p.rank, p.team, p.best]), [[1, '', 20000], [2, 'lg', 9000], [3, '', 5000]]);
+  assert.deepEqual(teamsOf(r), [[1, 'lg', 9000, 1]]);
+  assert.deepEqual([r.me.rank, r.myTeam], [1, null]);
+  const team = (t) => validateProfile({ nick: '타자', team: t });
+  assert.deepEqual([team('').ok, team('lg').ok, team('toss').error, team(undefined).ok, team(null).ok], [true, true, 'bad_team', true, true]);
 });
 
 test('팀 점수가 같으면 친 사람이 많은 팀이 위고, 점수와 인원이 모두 같으면 같은 등수다(끝 화면의 우리 팀 순위도 같다)', () => {

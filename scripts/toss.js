@@ -43,6 +43,10 @@ async function main() {
   if (!inputs.some((f) => path.resolve(ROOT, f) === ADAPTER) || inputs.some((f) => path.resolve(ROOT, f) === BRIDGE)) throw new Error('토스 다리가 바뀌어 끼워지지 않았다');
   fs.writeFileSync(path.join(OUT, 'index.html'), page(version));
   for (const f of COPY) fs.copyFileSync(path.join(ROOT, f), path.join(OUT, f));
+  // 처리방침의 '돌아가기'(href="./")는 폴더 주소라 올린 곳이 index.html을 주는지에 기대므로, 토스판은 index.html을 바로 가리킨다
+  const privacy = fs.readFileSync(path.join(OUT, 'privacy.html'), 'utf8');
+  if (!privacy.includes('href="./"')) throw new Error('privacy.html에 돌아가기 링크(href="./")가 없다');
+  fs.writeFileSync(path.join(OUT, 'privacy.html'), privacy.replaceAll('href="./"', 'href="index.html"'));
   const files = fs.readdirSync(OUT, { recursive: true }).map(String).filter((f) => fs.statSync(path.join(OUT, f)).isFile());
   const kib = Math.round(files.reduce((s, f) => s + fs.statSync(path.join(OUT, f)).size, 0) / 1024);
   console.log(`${path.relative(ROOT, OUT)}: ${version}${fake ? ' (시험 다리)' : ''}, 파일 ${files.length}개 ${kib} KiB`);

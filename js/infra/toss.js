@@ -15,5 +15,7 @@ export const closeApp = () => {};
 export const haptic = (type) => false;
 // 토스 공유 시트로 글을 보낸다. 웹판은 false(보내지 않음)
 export const shareMessage = async (message) => false;
+// 토스 안에서 열리는 공유 링크(path는 intoss://walkoff..., 도전장은 ?vs=). 웹판은 null
+export const shareLink = async (path) => null;
 // 익명 식별값을 서버에서 바꿀 일회용 코드(300초). 만 14세 이상 단추를 누른 뒤에만 부른다. 웹판은 null
 export const anonAuthCode = async () => null;
