@@ -977,14 +977,27 @@ const teamById = (id) => TEAMS.find((t) => t.id === id) ?? null;
 // 판에 입는 내 팀: 고른 팀. 팀을 아직 안 고른 사람(처음 온 사람, 팀은 첫 판 끝 화면에서 고른다)은 도전장이면 보낸 사람 팀, 아니면 없음(중립 색).
 // 대결 상대(모르는 사람)의 팀은 입지 않는다
 const myTeam = () => settings.team ?? (game.duel?.rival ? null : game.duel?.team) ?? null;
+// 랭킹에 오를 준비(팀)가 됐는지. 토스판은 KBO 팀 없이 같은 주간 랭킹에 오른다(2026-12-07 사용자 '팀 없이 같은 랭킹', 서버는 팀 ''을 받고 팀 순위에서 뺀다)
+const teamReady = () => TOSS || !!settings.team;
+// 토스판의 팀 대신: 이번 주 편 색(SIDE_TEXT). 편 가르기 전이거나 안 골랐으면 null(팀 없는 기본 옷). id에 색을 넣어 주가 바뀌면 옷 색 캐시도 바뀐다
+function sideLook(side) {
+  const c = side ? sideTopic(weekStartOf(today()))?.[side]?.color : null;
+  return c ? { id: `side-${side}-${c}`, main: c, accent: tint(c, 0.6) } : null;
+}
+const otherSide = (side) => (side === 'a' ? 'b' : side === 'b' ? 'a' : null);
 
 // 상대 팀은 내 팀이 아닌 팀 가운데서 판마다 고른다. 공 순서와 다른 난수를 써서 순서는 그대로 둔다
 function pickOpponent(seed) {
+  if (TOSS) return null;   // 토스판은 KBO 팀이 없다(전광판은 편 이름, 투수는 상대 편 색)
   const others = TEAMS.filter((t) => t.id !== myTeam());
   return others[Math.floor(mulberry32((seed ^ 0x51ed270b) >>> 0)() * others.length)].id;
 }
 // 끝내기 상황 점수판의 [원정, 홈] 이름. 팀을 안 골랐으면 원정·홈이라고 쓴다
-const sideNames = () => [teamById(game.opponent)?.short ?? '원정', teamById(settings.team)?.short ?? '홈'];
+const sideNames = () => {
+  if (!TOSS) return [teamById(game.opponent)?.short ?? '원정', teamById(settings.team)?.short ?? '홈'];
+  const topic = sideTopic(weekStartOf(today())), mine = mySide();   // 토스판: 고른 편이 있으면 상대 편 : 내 편
+  return topic && mine ? [topic[otherSide(mine)].name, topic[mine].name] : ['원정', '홈'];
+};
 
 // '#rrggbb'의 밝기를 k배로(1보다 작으면 어둡게)
 function tint(hex, k) {
@@ -998,7 +1011,7 @@ const hexAlpha = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgb
 const paletteCache = {};
 // 그 위에 상점에서 산 유니폼 스타일과 배트·헬멧·장갑·신발 색을 덮는다(상점에서 고르는 중이면 그 물건을 미리 입힌다)
 function batterColors() {
-  const t = teamById(lookOverride ? lookOverride.team : game.state === 'onboard' && game.onboard?.team ? game.onboard.team : myTeam()), look = currentLook();
+  const t = TOSS && !lookOverride ? sideLook(mySide()) : teamById(lookOverride ? lookOverride.team : game.state === 'onboard' && game.onboard?.team ? game.onboard.team : myTeam()), look = currentLook();
   const key = `b-${t?.id ?? '-'}-${look.bat}-${look.helmet}-${look.glove}-${look.shoe}-${look.uniform}`;
   if (paletteCache[key]) return paletteCache[key];
   const base = t ? { ...BATTER_COLOR, jersey: tint(t.main, 0.9), shade: tint(t.main, 0.7), helmet: tint(t.main, 0.75), accent: t.accent, sleeve: tint(t.main, 0.6), pants: '#b4b9c4', pantsShade: '#8f949f' } : BATTER_COLOR;
@@ -1007,7 +1020,7 @@ function batterColors() {
 
 // 투수는 흰 유니폼에 상대 팀 색(모자, 소매, 스타킹, 번호)을 입는다
 function pitcherColors() {
-  const t = teamById(game.opponent);
+  const t = TOSS ? sideLook(otherSide(mySide())) : teamById(game.opponent);
   if (!t) return PITCHER_COLOR;
   return (paletteCache[`p-${t.id}`] ??= { ...PITCHER_COLOR, navy: tint(t.main, 0.85), brim: tint(t.main, 0.65) });
 }
@@ -4846,6 +4859,15 @@ function closeOnboard() {
 // how: 'kakao'(카카오로 시작) | 'local'(로그인 없이 하기, 메뉴에서는 저장)
 function confirmOnboard(how = 'local') {
   const ob = game.onboard;
+  if (TOSS) {   // 토스판은 메뉴의 닉네임 바꾸기만 있다(drawNickOnly). 팀은 비운다
+    const typed = checkNick(nickInput.value), nick = typed.ok ? typed.nick : typed.why === 'empty' ? defaultNick() : null;
+    if (!nick) { ob.nickError = NICK_WHY[typed.why]; nickInput.focus(); return; }
+    saveTeamAndNick(null, nick);
+    nickInput.blur();
+    pushProfile();
+    goTitle(); toast(`저장했어요 · ${nick}`);
+    return;
+  }
   if (!ob.team) { toast('팀을 골라 주세요'); return; }
   const typed = checkNick(nickInput.value), nick = typed.ok ? typed.nick : typed.why === 'empty' ? defaultNick() : null;
   if (!nick) { ob.nickError = NICK_WHY[typed.why]; nickInput.focus(); return; }   // 입력 칸 위 줄에 띄우고, 고쳐 적으면 지운다
@@ -4862,7 +4884,7 @@ function submitTeamless() {
   if (loggedIn() && game.mode === 'challenge' && !game.aim && !game.duelTry && game.recorded && !game.rankInfo && game.summary) submitScore(game.summary, 'challenge');
 }
 
-const UNOFFICIAL = 'KBO·각 구단과 관계없는 비공식 팬 게임이에요';
+const UNOFFICIAL = TOSS ? '' : 'KBO·각 구단과 관계없는 비공식 팬 게임이에요';   // 토스판은 KBO 팀 이름을 쓰지 않아 안내도 없다
 // 개인정보 처리방침(2026-11-18 사용자, 게임과 같은 곳의 privacy.html): 내 계정과 카카오 로그인 단추 근처(팀 고르기·로그인 권유)에서 새 탭으로 연다.
 // 카카오 회원번호를 바꾼 값은 계정 열쇠라서 랭킹 말고도 코인·물건·칭호·선물·다른 기기에서 이어 하기에 쓴다(전에는 '랭킹에만 써요').
 // 카카오 로그인은 만 14세 이상만 한다(처리방침 9절). 팀 고르기는 남는 높이가 없어 앞 문장만 둔다(바로 아래가 '나중에 로그인하기')
@@ -4895,7 +4917,22 @@ function drawTeamChip(r, t, on) {
   text(t.name, x + d / 2 + 10, y + 1, { size: view.mobile ? 13 : r.w >= 150 ? 15 : 14, align: 'left' });   // 5칸을 화면 폭에 맞춰 좁힌 아이패드 세로(810)는 한 단계 작게
 }
 
+// 토스판 닉네임 바꾸기(2026-12-07): KBO 팀 단추 없이 닉네임 칸과 저장·취소만
+function drawNickOnly() {
+  dim(0.62);
+  const m = view.mobile, cx = view.w / 2, ob = game.onboard, bw = m ? view.w - 64 : 300;
+  let y = view.h * (m ? 0.16 : 0.2);
+  text('닉네임 바꾸기', cx, y, { size: m ? 22 : 28, weight: 800 });
+  y += m ? 40 : 48;
+  text(ob.nickError ?? '닉네임 · 랭킹에 보여요(10자까지)', cx, y, { size: m ? 12 : 14, weight: 600, color: ob.nickError ? LIGHT.miss : 'rgba(255,255,255,0.7)' });
+  y += m ? 12 : 18;
+  Object.assign(nickInput.style, { display: 'block', left: `${view.offX + cx - bw / 2}px`, top: `${view.offY + y}px`, width: `${bw}px`, height: '44px' });
+  y += 44 + (m ? 16 : 24);
+  addButton({ x: cx - bw / 2, y, w: bw, h: 48 }, '저장', 'primary', () => confirmOnboard('local'));
+  addButton({ x: cx - 70, y: y + 58, w: 140, h: 36 }, '취소', 'link', closeOnboard);
+}
 function drawOnboard() {
+  if (TOSS) { drawNickOnly(); return; }
   dim(0.62);
   const m = view.mobile, cx = view.w / 2, ob = game.onboard, first = ob.next !== 'menu', guest = first && !loggedIn();
   // 팀 단추: 폰은 2칸, PC 배치는 5칸 두 줄(900px). 900보다 좁은 PC 배치(아이패드 세로 810)는 5칸을 화면 폭에 맞추고, 800보다 좁으면(폴드 안쪽 화면 690)
@@ -5034,7 +5071,7 @@ async function sendPending() {
 }
 
 async function submitScore(s, mode) {
-  if (!settings.team) return;
+  if (!teamReady()) return;
   if (!settings.nick) saveTeamAndNick(settings.team, defaultNick());
   if (!loggedIn()) return;   // 끝 화면에는 로그인하라는 줄이 나온다
   if (game.fixedSeed) { game.rankInfo = { status: 'unranked' }; return; }   // 주소에 ?seed=를 붙여 공 순서를 정한 판
@@ -5127,11 +5164,11 @@ function openRankLook(row) {
 function drawRankLook() {
   dim(0.86);
   rankList.max = 0;   // 넘기지 않는 화면(돌아가면 팀 창·목록은 넘기던 자리 그대로)
-  const m = view.mobile, cx = view.w / 2, v = game.rankView, t = teamById(v.team);
+  const m = view.mobile, cx = view.w / 2, v = game.rankView, t = TOSS ? null : teamById(v.team);   // 토스판은 KBO 팀 이름을 보이지 않는다
   let y = view.h * (m ? 0.07 : 0.08);
   drawNickTag(v.nick, v.tag, cx, y, m ? 22 : 28, 'center');
   y += m ? 26 : 32;
-  text(`${v.title ? `${v.title} · ` : ''}${t?.name ?? ''} · 이번 주 ${v.rank}위 · ${v.best.toLocaleString()}점`, cx, y, { size: m ? 12 : 14, weight: 600, color: 'rgba(255,255,255,0.7)' });   // 대표 칭호가 있으면 맨 앞
+  text([v.title, t?.name, `이번 주 ${v.rank}위`, `${v.best.toLocaleString()}점`].filter(Boolean).join(' · '), cx, y, { size: m ? 12 : 14, weight: 600, color: 'rgba(255,255,255,0.7)' });   // 대표 칭호가 있으면 맨 앞
   y += m ? 18 : 22;
   const bw = m ? view.w - 40 : 420, bh = Math.min(m ? 360 : 420, view.h - y - (m ? 190 : 200)), box = { x: cx - bw / 2, y, w: bw, h: bh };
   drawLookFigure(box, v.look, v.team);
@@ -5354,7 +5391,8 @@ function drawTrophy(x, y, s) {
 function drawRankRow(y, x0, w, cells, highlight) {
   const m = view.mobile, h = 32;
   if (highlight) { roundRect(x0 - 8, y - h / 2, w + 16, h, 8); ctx.fillStyle = 'rgba(242,201,76,0.2)'; ctx.fill(); }
-  const [rank, team, name, sub, total, badge, champ] = cells, t = team && typeof team === 'object' ? team : teamById(team), subX = x0 + w * (m ? 0.66 : 0.64);
+  // 토스판은 KBO 팀 배지·지난주 1등 팀 트로피를 그리지 않는다(편 창의 편 배지처럼 모양을 넘긴 것만 그린다)
+  const [rank, team, name, sub, total, badge, champ] = cells, t = team && typeof team === 'object' ? team : TOSS ? null : teamById(team), subX = x0 + w * (m ? 0.66 : 0.64);
   text(rank, x0 + 18, y, { size: m ? 13 : 15, weight: 800, color: '#f2c94c' });
   if (t) { ctx.beginPath(); ctx.arc(x0 + 46, y, 6, 0, Math.PI * 2); ctx.fillStyle = t.main; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = t.accent; ctx.stroke(); }
   text(name, x0 + 60, y, { size: m ? 13 : 15, weight: 700, align: 'left' });
@@ -5363,7 +5401,7 @@ function drawRankRow(y, x0, w, cells, highlight) {
   let bx = x0 + 60 + ctx.measureText(name).width + 6;
   ctx.font = font(m ? 11 : 13, 600);
   const room = subX - ctx.measureText(sub).width / 2 - 6, ts = m ? 12 : 13, bs = m ? 10 : 11;
-  if (champ && bx + ts <= room) { drawTrophy(bx + ts / 2, y, ts); bx += ts + 5; }
+  if (champ && !TOSS && bx + ts <= room) { drawTrophy(bx + ts / 2, y, ts); bx += ts + 5; }
   if (badge && bx + titleBadgeW(badge.short, bs) <= room) titleBadge(bx, y, badge, bs);
   text(sub, subX, y, { size: m ? 11 : 13, weight: 600, color: 'rgba(255,255,255,0.6)' });
   text(total, x0 + w, y, { size: m ? 13 : 15, weight: 800, align: 'right' });
@@ -5407,7 +5445,7 @@ function scrollButton(L, r, label, onTap) {
 const RANK_TABS = { players: '개인', teams: '팀', sides: '편' };
 function rankTabs() {
   const rk = game.ranking, sides = rk?.status === 'ok' ? !!rk.data.sides : game.rankTab === 'sides';
-  return ['players', 'teams', ...(sides ? ['sides'] : [])];
+  return ['players', ...(TOSS ? [] : ['teams']), ...(sides ? ['sides'] : [])];   // 토스판은 팀 대항전이 없다
 }
 const RANK_NOTES = { players: '이번 주 최고 기록 순위예요 · 누르면 입은 모습', teams: `팀원 위 ${TEAM_TOP}명의 최고 기록을 더한 순위예요 · 누르면 팀원`, sides: '편을 고른 사람의 이번 주 최고 기록 평균이에요 · 누르면 그 편' };
 function drawRanking() {
@@ -5448,8 +5486,9 @@ function drawRanking() {
     const players = game.rankTab === 'players', ranked = players ? d.players : d.teams, lp = d.lastWeek?.player, lt = d.lastWeek?.team, champs = d.lastWeek?.champs ?? [];
     // 지난주 1위 줄. 지난주 1등 팀 표시가 있는 주(champs, 서버가 2026-12-01부터 준다, core CHAMP_FROM)는 '팀 1위' 앞에 같은 트로피를 그려 무슨 표시인지 알린다
     const lastWeek = () => {
-      const head = `지난주 1위 ${lp ? `${lp.nick}(${teamById(lp.team)?.short ?? ''}) ${(lp.best ?? lp.total ?? 0).toLocaleString()}점` : '-'} · `, tail = `팀 1위 ${lt ? teamById(lt.team)?.short ?? lt.team : '-'}`;
+      const head = `지난주 1위 ${lp ? `${lp.nick}${TOSS ? '' : `(${teamById(lp.team)?.short ?? ''})`} ${(lp.best ?? lp.total ?? 0).toLocaleString()}점` : '-'} · `, tail = `팀 1위 ${lt ? teamById(lt.team)?.short ?? lt.team : '-'}`;
       const st = { size: m ? 11 : 13, weight: 600, color: 'rgba(255,255,255,0.6)' };
+      if (TOSS) { text(head.slice(0, -3), cx, y, st); return; }   // 토스판은 팀 1위·트로피 없이 사람 1위만
       if (!champs.length) { text(head + tail, cx, y, st); return; }
       ctx.font = font(st.size, st.weight);
       const ts = m ? 11 : 12, hw = ctx.measureText(head).width, lx = cx - (hw + ts + 3 + ctx.measureText(tail).width) / 2;
@@ -5692,7 +5731,7 @@ async function syncAccount() {
 // 저장하지 못하면(네트워크·서버 오류) 알리고 이 브라우저에 표시해 둔다. 다음에 열 때 syncAccount가 서버의 옛 팀으로 덮지 않고 다시 보낸다.
 // 전에는 조용히 넘어가서, 다음에 열면 팀이 옛 팀으로 돌아갔다(2026-10-30 '팀이 안 바뀐다' 제보)
 async function pushProfile() {
-  if (!auth.token || !settings.team) return true;
+  if (!auth.token || !teamReady()) return true;
   try {
     let res = await api('/me', { method: 'PUT', body: { nick: sendableNick(), team: settings.team } });
     if (res.status === 400 && (await res.json().catch(() => ({}))).error === 'bad_nick') res = await api('/me', { method: 'PUT', body: { nick: renameToDefault(), team: settings.team } });   // 서버 목록이 더 새것
@@ -7156,7 +7195,7 @@ function drawNickTag(nick, tag, x, cy, size, align = 'left') {
 }
 // 받는 사람 한 줄: 팀 색 점, 닉네임#번호, 대표 칭호 배지, 오른쪽 팀 이름과 ›
 function drawGiftRow(r, p) {
-  const m = view.mobile, t = teamById(p.team), cy = r.y + r.h / 2, size = m ? 15 : 16, badge = titleById(p.title), bs = m ? 10 : 11;
+  const m = view.mobile, t = TOSS ? null : teamById(p.team), cy = r.y + r.h / 2, size = m ? 15 : 16, badge = titleById(p.title), bs = m ? 10 : 11;
   roundRect(r.x, r.y, r.w, r.h, 12); ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill();
   if (t) { ctx.beginPath(); ctx.arc(r.x + 22, cy, 8, 0, Math.PI * 2); ctx.fillStyle = t.main; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = t.accent; ctx.stroke(); }
   text('›', r.x + r.w - 14, cy, { size: size + 6, weight: 700, color: 'rgba(255,255,255,0.5)', align: 'right' });
@@ -7206,7 +7245,7 @@ function drawGiftFind() {
 }
 // 확인: 받는 사람 모습(입은 모습 창과 같은 그림)과 닉네임#번호, 보낼 물건과 보낸 뒤 내 코인. 그 사람이 입고 있는 물건이면 못 보낸다(가진 물건)
 function drawGiftConfirm() {
-  const m = view.mobile, cx = view.w / 2, g = game.gift, it = shopItem(g.item), to = g.to, t = teamById(to.team), title = titleById(to.title);
+  const m = view.mobile, cx = view.w / 2, g = game.gift, it = shopItem(g.item), to = g.to, t = TOSS ? null : teamById(to.team), title = titleById(to.title);
   let y = view.h * (m ? 0.06 : 0.08);
   text('선물 보내기', cx, y, { size: m ? 15 : 17, weight: 800, color: '#f2c94c' });
   y += m ? 30 : 38;
@@ -7236,7 +7275,7 @@ function drawGiftConfirm() {
 // (2026-11-16 사용자 '추천 순서대로': 전에는 열자마자 팀 고르기, 시작 화면, 탭으로 세 번 눌러야 첫 공이었다. 팀은 첫 판 끝 화면에서 고른다)
 function startDefault() {
   if (game.duel) { startGame('challenge', false, { duel: true }); return; }
-  if (!settings.team) { startGame('challenge'); return; }
+  if (TOSS ? !hasPlayed() : !settings.team) { startGame('challenge'); return; }   // 처음 온 사람은 바로 친다(토스판은 팀이 없어 친 적이 있는지로)
   if (askLoginToday()) game.state = 'loginPrompt';
   else startGame('challenge');
 }
@@ -7339,7 +7378,7 @@ const NEWS = [   // id는 시간 순으로 커지는 글자(같은 날 줄을 �
   { id: '2026-11-20b', label: '11/20', items: [
     'walkoff.kr로 이사했어요. 예전 주소로 들어와도 연속 기록과 설정, 로그인까지 챙겨서 새 주소로 데려다 드려요. 주소가 짧아져서 친구에게 불러 주기도 쉬워요.',
     '개인정보 처리방침을 만들었어요. 로그인 안내와 내 계정에서 열어 볼 수 있어요.',
-    `로그인은 만 14세 이상만 할 수 있어요. ${LOGIN.from}.`,
+    '로그인은 만 14세 이상만 할 수 있어요. 카카오에서는 회원번호만 받아요.',
   ] },
   { id: '2026-11-19a', label: '11/19', items: [
     '바뀌는 투수마다 얼굴도 정해져 있어요. 첫 주 강속구형은 눈 밑을 까맣게 칠하고 나오고, 포크볼러는 턱수염을 기르고 평소엔 표정이 없어서 다음 공이 더 안 읽혀요.',
@@ -7393,6 +7432,8 @@ const NEWS = [   // id는 시간 순으로 커지는 글자(같은 날 줄을 �
     '3루타가 생겼고, 이제 당겨 쳐도 밀어 쳐도 홈런이 나와요. 뛰는 폼도 새로 만들었어요.',
   ] },
 ];
+// 토스판(2026-12-07)은 KBO 팀·팀 대항전, 웹 로그인(카카오), 웹 주소(walkoff.kr·주소 이사), 토스판 준비 얘기를 뺀 줄만 보인다(체크리스트 12). 줄이 다 빠진 날은 통째로 뺀다
+if (TOSS) NEWS.splice(0, NEWS.length, ...NEWS.map((n) => ({ ...n, items: n.items.filter((i) => !/팀|KBO|구단|카카오|walkoff\.kr|주소|토스 앱/.test(i)) })).filter((n) => n.items.length));
 const NEWS_MAX = 5;
 const hasPlayed = () => store.get('best', 0) > 0 || !!store.get('stats', null) || !!store.get('scnStats', null);
 function initNews() {
@@ -7614,7 +7655,7 @@ function drawMenu() {
       ['aim', '조준 타격', '공을 겨눠 치기', () => startGame('challenge', false, { aim: true }), '조준 타격(실험)', '실험']]],
     ['기록', [['rec', '기록', best > 0 ? `역대 최고 ${best.toLocaleString()}` : '아직 없음', () => { game.state = 'records'; }],
       ['titles', '칭호', `${myTitles().length} / ${TITLES.length}`, () => { game.state = 'titles'; titleList.key = ''; }, '칭호'], ['rank', '이번 주 랭킹', '내 순위 보기', () => openRanking('title')]]],
-    ['내 것', [['team', '팀·닉네임', `${t ? t.short : '팀 없음'} · ${settings.nick || '-'}`, () => openOnboard('menu')],
+    ['내 것', [TOSS ? ['team', '닉네임', settings.nick || '-', () => openOnboard('menu')] : ['team', '팀·닉네임', `${t ? t.short : '팀 없음'} · ${settings.nick || '-'}`, () => openOnboard('menu')],
       ['shop', '상점 · 내 물건', coins != null ? `코인 ${coins.toLocaleString()}` : '물건 구경', () => openShop('shop')],
       loggedIn() ? ['me', '내 계정', LOGIN.menu, openAccount] : ['me', LOGIN.name, '랭킹에 이름 올리기', openAccount]]],
     ['설정', [['calib', '타이밍 보정', fmtMs(settings.offset), startCalib, `타이밍 보정 ${fmtMs(settings.offset)}`],
@@ -7803,14 +7844,14 @@ function drawGameOver() {
   const m = view.mobile, cx = view.w / 2, s = game.summary, duel = game.duelTry > 0 ? game.duel : null, rankRow = !game.aim && game.mode === 'challenge', tmStep = m ? 22 : 28, goalStep = m ? 20 : 24;
   // 한 판 더 줄(goalLine)은 팀을 고르고 로그인한 랭킹 판(도전장 판 빼고)이면 서버 답을 기다리는 동안에도 자리를 잡아 둔다(답이 온 뒤 단추가 밀려 잘못 누르지 않게).
   // 답에 줄이 없으면 빈 자리
-  let y = view.h * 0.19, tm = game.aim || duel ? null : game.timing, goal = rankRow && !duel && !!settings.team && loggedIn() && !game.fixedSeed ? goalLine() ?? '' : null;
+  let y = view.h * 0.19, tm = game.aim || duel ? null : game.timing, goal = rankRow && !duel && teamReady() && loggedIn() && !game.fixedSeed ? goalLine() ?? '' : null;
   // 오늘의 미션 줄(2026-11-23): 로그인한 랭킹 판은 서버 답을 기다리는 동안에도 한 판 더 줄처럼 자리를 잡아 두고, 로그인 안 했으면 이 기기에서 센 진행을 쓴다.
   // 좁아서 둘 다 못 넣으면 미션을 채운 판(win)은 한 판 더 줄을, 아니면 미션 줄을 먼저 뺀다
   const ml = rankRow && !duel && !game.fixedSeed ? missionLine(game.missionNote, loggedIn()) : null;
-  let mission = ml ? ml.text : rankRow && !duel && !!settings.team && loggedIn() && !game.fixedSeed ? '' : null;
+  let mission = ml ? ml.text : rankRow && !duel && teamReady() && loggedIn() && !game.fixedSeed ? '' : null;
   // 이번 주 편 가르기 줄(2026-11-30, sideRow): 편 가르기가 열린 주의 10구 랭킹 판. 로그인한 판은 서버 답을 기다리는 동안에도 자리를 잡아 둔다.
   // 좁으면 이 줄을 먼저 뺀다(랭킹 화면 '편' 탭에도 있고, 안 골랐으면 고르기 카드가 따로 뜬다)
-  let side = rankRow && !duel && !game.fixedSeed && !!settings.team ? sideRow(s) : null;
+  let side = rankRow && !duel && !game.fixedSeed && teamReady() ? sideRow(s) : null;
   const lines = () => (goal != null ? 1 : 0) + (mission != null ? 1 : 0) + (side ? 1 : 0);
   // 조준 판은 의견 보내기 줄만큼 길어서, 낮은 화면(사파리 375×548)에서는 '처음으로' 밑줄이 아래 주소(drawSiteMark)와 8px 떨어지게 30px까지 당겨 올린다
   if (game.aim) y -= clamp(y + (m ? 466 : 529) - view.h, 0, 30);
@@ -7869,7 +7910,7 @@ function drawGameOver() {
     }
   } else if (rankRow) {   // 이번 주 최고 기록 한 줄. 누르면 랭킹 화면(로그인 안 했으면 카카오 로그인). 팀이 없으면 팀 고르기(랭킹·팀 랭킹에 팀이 있어야 해서 로그인 안내보다 먼저)
     const lw = Math.min(view.w - 32, 420), r = { x: cx - lw / 2, y: y - 14, w: lw, h: 30 };
-    if (!settings.team) addButton(r, '팀을 고르고 주간 랭킹에 올라가요 ›', 'link', () => openOnboard('over'));
+    if (!teamReady()) addButton(r, '팀을 고르고 주간 랭킹에 올라가요 ›', 'link', () => openOnboard('over'));
     else if (duel?.rival) text(`대결 전적 ${rivalText(store.get(RIVALS_KEY, null)) || '0승 0패'} · 랭킹에는 안 올라가요`, cx, r.y + r.h / 2, { size: 14, weight: 600, color: 'rgba(255,255,255,0.72)' });   // 대결 판은 누르는 줄이 아니다
     else addButton(r, rankLine(), 'link', () => (loggedIn() ? openRanking('over') : startKakaoLogin()));
     y += (m ? 30 : 36) * k;
@@ -8261,7 +8302,7 @@ function startBest(deviceBest) {
     return;
   }
   const prev = store.get('accountBest', null)?.allTime ?? null, below = prev != null && s.score <= prev;   // 남겨 둔 값 아래면 서버 답을 기다리지 않아도 새 기록이 아니다
-  Object.assign(game, { prevBest: prev, newBest: false, best: below ? prev : null, bestWait: !below && !game.fixedSeed && !!settings.team });
+  Object.assign(game, { prevBest: prev, newBest: false, best: below ? prev : null, bestWait: !below && !game.fixedSeed && teamReady() });
   s.newBest = false;
 }
 // 서버 답으로 고친다. data는 받아들인 /scores 답이고, 거절·연결 실패·로그인 풀림이면 null(남겨 둔 값 그대로, 새 기록 아님)

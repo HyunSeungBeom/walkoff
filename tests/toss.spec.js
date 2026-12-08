@@ -117,6 +117,38 @@ test('토스판 바깥 링크: 메뉴에 패들렛 의견 띠가 없고, 처리�
   expect(new URL(page.url()).pathname).toBe(`/${dir}/index.html`);
 });
 
+test("토스판 팀 빼기(2026-12-07 사용자 '팀 없이 같은 랭킹'): 랭킹에 팀 탭이 없고, 메뉴 '닉네임'은 팀 단추 없이 닉네임만 바꾸며, 새 소식에 팀·카카오·웹 주소 얘기가 없다", async ({ page }) => {
+  const EMPTY = { week: '2026-12-07', nextWeek: '2026-12-14', players: [{ rank: 1, nick: '웹타자', team: 'lg', best: 9000, days: 1 }], teams: [{ team: 'lg', rank: 1, total: 9000, players: 1 }], count: 1, me: null, myTeam: null, lastWeek: { player: null, team: null, champs: [] } };
+  await page.route(`${API}/rankings**`, (route) => route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body: JSON.stringify(EMPTY) }));
+  await openToss(page);
+  expect(await page.evaluate(() => walkoff.NEWS.flatMap((n) => n.items).filter((i) => /팀|KBO|구단|카카오|walkoff\.kr/.test(i)))).toEqual([]);
+  await page.evaluate(() => walkoff.openRanking());
+  await expect.poll(() => labels(page)).toContain('개인');
+  expect(await labels(page)).not.toContain('팀');
+  await page.evaluate(() => walkoff.openMenu());
+  await expect.poll(() => labels(page)).toContain('닉네임');
+  expect(await labels(page)).not.toContain('팀·닉네임');
+  await tap(page, '닉네임');
+  await expect.poll(() => labels(page)).toContain('저장');
+  expect(await page.evaluate(() => walkoff.ui.buttons.filter((b) => /트윈스|타이거즈|이글스/.test(b.label)).length)).toBe(0);
+  await page.locator('input[aria-label="닉네임"]').fill('편가르기왕');
+  await tap(page, '저장');
+  expect(await page.evaluate(() => [walkoff.game.state, walkoff.settings.nick, walkoff.settings.team, localStorage.getItem('walkoff.nick')])).toEqual(['title', '편가르기왕', null, '편가르기왕']);
+});
+
+test('토스판 옷 색: 편 가르기 주에 편을 골랐으면 타자는 내 편 색, 투수는 상대 편 색을 입고, 안 골랐으면 팀 없는 기본 옷이다', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-15T12:00:00+09:00'));   // 첫 주제(붕어빵: 팥붕 #7a2e2e · 슈붕 #e9c46a) 주
+  await openToss(page);
+  const plain = await page.evaluate(() => [walkoff.batterColors().jersey, walkoff.pitcherColors().navy]);
+  await page.evaluate(() => localStorage.setItem('walkoff.side', JSON.stringify({ week: '2026-12-14', side: 'a' })));
+  const picked = await page.evaluate(() => [walkoff.batterColors().jersey, walkoff.pitcherColors().navy]);
+  expect(picked[0]).not.toBe(plain[0]);
+  expect(picked[1]).not.toBe(plain[1]);
+  await page.evaluate(() => localStorage.setItem('walkoff.side', JSON.stringify({ week: '2026-12-14', side: 'b' })));
+  const swapped = await page.evaluate(() => [walkoff.batterColors().jersey, walkoff.pitcherColors().navy]);
+  expect(swapped).not.toEqual(picked);   // 슈붕을 고르면 타자·투수 색이 서로 바뀐다
+});
+
 test('토스판 진동: 웹판 PC·아이폰에서 숨긴 메뉴 진동 줄이 토스판에는 늘 보이고, 켜면 navigator.vibrate 대신 토스 진동(탭)을 부른다', async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem('walkoff.vibrate', 'false'); localStorage.setItem('walkoff.menuSeen', '1'); });
   await page.goto(`${LOCAL}${dir}/index.html?seed=42`);
